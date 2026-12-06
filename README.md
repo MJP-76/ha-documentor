@@ -58,30 +58,37 @@ restart Home Assistant.
 Options can be changed later via **Configure**: output folder, network
 identifiers, and **Keep version history** (default off).
 
-## Site builder (optional, needed for the panel content)
+## Building the site
 
-Home Assistant Core cannot run MkDocs, so the site is built outside it.
+Home Assistant Core cannot run MkDocs, so the site is built outside it. Use the
+add-on on production; the scripts in `tools/` are for development inside the
+OpenCode add-on.
+
+### Add-on (recommended)
+
+1. Settings → Add-ons → Add-on Store → three-dot menu → **Repositories**.
+2. Add `https://github.com/MJP-76/ha-documentor`.
+3. Install **HA Documentor Builder** and start it.
+
+The add-on watches `/config/house` and builds `/config/house_site` with MkDocs
+Material. It needs no API access, only read/write on the configuration folder.
+The integration serves the built folder through its authenticated view, so there
+is no Ingress and no extra port.
+
+### Development scripts (OpenCode add-on)
 
 ```bash
-# 1. A Python environment with MkDocs Material
 python3 -m venv /data/venvs/mkdocs
 /data/venvs/mkdocs/bin/pip install mkdocs-material
 
-# 2. The builder scripts
 mkdir -p /data/ha_documentor
 cp tools/build.py tools/watch.py /data/ha_documentor/
-
-# 3. Start the watcher at every add-on start
 cp tools/70-ha-documentor-build.sh /config/opencode/startup.d/
 ha-hooks run 70-ha-documentor-build.sh
 ```
 
-The hook path belongs to the OpenCode add-on. On another setup, run
-`tools/watch.py` with any supervisor or scheduler you trust. The watcher is not
-supervised itself: if it dies, the site goes stale until the add-on restarts.
-
-The integration writes `ha_documentor_build.json` at the config root so the
-builder finds the right folders even if you rename the output directory.
+Both routes use `ha_documentor_build.json`, written by the integration, so
+renaming the output folder does not break them.
 
 ## Content model
 

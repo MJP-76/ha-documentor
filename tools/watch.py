@@ -23,7 +23,7 @@ BUILD = Path(os.environ.get("BUILD_SCRIPT", "/data/ha_documentor/build.py"))
 PYTHON = os.environ.get(
     "BUILD_PYTHON", "/data/venvs/mkdocs/bin/python"
 )
-INTERVAL = 5
+INTERVAL = int(os.environ.get("WATCH_INTERVAL", "5"))
 SUFFIXES = {".md", ".yml", ".yaml", ".json"}
 
 
