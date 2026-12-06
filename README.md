@@ -128,6 +128,23 @@ docs:
 ---
 ```
 
+Hardware with no Home Assistant device is recorded on its controller's page:
+
+```yaml
+components:
+  - name: Fischer AquaEfficient 200 L
+    type: heat battery
+    summary: Stores hot water; the Sonoff relay switches its power.
+    specs:
+      Capacity: 200 L
+    manuals:
+      - title: Installation and operating manual
+        file: /media/manuals/fischer-aquaefficient.pdf
+```
+
+Each component also gets a page under `components/`, linked from the controller
+and listed in a Components index.
+
 Automation pages:
 
 ```yaml

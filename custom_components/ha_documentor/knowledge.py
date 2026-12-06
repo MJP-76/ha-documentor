@@ -16,7 +16,16 @@ from .const import REGION_GENERATED, REGION_NOTES
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 _ENTITY_ID = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 
-EDITABLE = ("summary", "kind", "specs", "manuals", "docs", "related", "controls")
+EDITABLE = (
+    "summary",
+    "kind",
+    "specs",
+    "manuals",
+    "docs",
+    "related",
+    "controls",
+    "components",
+)
 _MAX_TEXT = 8000
 
 
@@ -53,6 +62,8 @@ def clean_fields(
         merged["related"] = _clean_related(payload.get("related"))
     if "controls" in payload:
         merged["controls"] = _clean_controls(payload.get("controls"))
+    if "components" in payload:
+        merged["components"] = _clean_components(payload.get("components"))
 
     return merged
 
@@ -87,6 +98,34 @@ def render_page(text: str, data: dict[str, Any], notes: str) -> str:
         raise ValueError("this page is not a generated page")
 
     return updated
+
+
+def _clean_components(value: Any) -> list[dict[str, Any]]:
+    """Hardware attached to a device that Home Assistant does not know about."""
+    if not isinstance(value, list):
+        raise ValueError("components must be a list")
+    components: list[dict[str, Any]] = []
+    for item in value[:20]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        component: dict[str, Any] = {"name": name[:200]}
+        kind = str(item.get("type") or "").strip()
+        if kind:
+            component["type"] = kind[:80]
+        summary = str(item.get("summary") or "").strip()
+        if summary:
+            component["summary"] = summary[:_MAX_TEXT]
+        if item.get("specs"):
+            component["specs"] = _clean_specs(item["specs"])
+        if item.get("manuals"):
+            component["manuals"] = _clean_manuals(item["manuals"])
+        if item.get("docs"):
+            component["docs"] = _clean_docs(item["docs"])
+        components.append(component)
+    return components
 
 
 def _clean_specs(value: Any) -> dict[str, str]:

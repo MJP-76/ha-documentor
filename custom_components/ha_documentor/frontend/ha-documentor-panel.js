@@ -54,6 +54,7 @@ const STYLE = `
     background: var(--primary-background-color); color: var(--primary-text-color);
   }
   .dialog textarea { min-height: 56px; resize: vertical; }
+  .dialog textarea.code { font-family: var(--code-font-family, monospace); font-size: 0.78rem; min-height: 110px; }
   .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
   .dialog-actions #ed-cancel { background: none; color: var(--primary-color); }
   .dialog .err { color: var(--error-color); font-size: 0.8rem; min-height: 1em; margin: 8px 0 0; }
@@ -345,6 +346,7 @@ class DocumentorPanel extends HTMLElement {
         <label class="row docs">References — one per line, <code>Title | https://...</code><textarea id="ed-docs"></textarea></label>
         <label class="row related">Related devices — one per line, <code>device_id | note</code><textarea id="ed-related"></textarea></label>
         <label class="row controls">Controls — one entity_id per line<textarea id="ed-controls"></textarea></label>
+        <label class="row components">Hardware components (JSON — name, type, summary, specs, manuals, docs)<textarea id="ed-components" class="code"></textarea></label>
         <label class="row notes">Notes<textarea id="ed-notes"></textarea></label>
         <p class="err" id="ed-error"></p>
         <div class="dialog-actions">
@@ -364,6 +366,7 @@ class DocumentorPanel extends HTMLElement {
     show("docs", showDocs);
     show("related", showRelated);
     show("controls", showControls);
+    show("components", isDevice);
 
     q("summary").value = fields.summary || "";
     q("kind").value = fields.kind || "";
@@ -380,6 +383,7 @@ class DocumentorPanel extends HTMLElement {
       .map((item) => `${item.device_id || ""} | ${item.note || ""}`)
       .join("\n");
     q("controls").value = (fields.controls || []).join("\n");
+    q("components").value = JSON.stringify(fields.components || [], null, 2);
     q("notes").value = page.notes || "";
     overlay.querySelector(".dialog-path").textContent = page.path;
 
@@ -432,6 +436,16 @@ class DocumentorPanel extends HTMLElement {
         .value.split("\n")
         .map((line) => line.trim())
         .filter(Boolean);
+    }
+
+    if (kind === "devices") {
+      try {
+        fields.components = JSON.parse(q("components").value || "[]");
+      } catch (err) {
+        const error = overlay.querySelector("#ed-error");
+        if (error) error.textContent = "Components must be valid JSON.";
+        return;
+      }
     }
 
     const previous = this._stampAt;

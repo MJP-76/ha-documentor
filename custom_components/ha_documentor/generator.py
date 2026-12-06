@@ -236,6 +236,8 @@ class BuildContext:
     scripts: list[Any] = field(default_factory=list)
     helpers: dict[str, list[Any]] = field(default_factory=dict)
     device_types: dict[str, list[str]] = field(default_factory=dict)
+    component_records: list[dict[str, Any]] = field(default_factory=list)
+    component_slugs: set[str] = field(default_factory=set)
     integration_paths: dict[str, str] = field(default_factory=dict)
     integration_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     device_domains: dict[str, str] = field(default_factory=dict)
@@ -460,6 +462,8 @@ class DocumentorGenerator:
         ctx.entity_paths = {}
         ctx.entity_devices = {}
         ctx.device_types = {}
+        ctx.component_records = []
+        ctx.component_slugs = set()
         ctx.helpers = {}
         ctx.entries = {
             entry.entry_id: entry
@@ -870,8 +874,22 @@ class DocumentorGenerator:
 
             pages.append((plan, self._front_matter_text(plan, data), body))
 
+        for component in ctx.component_records:
+            pages.append(
+                (
+                    PagePlan(
+                        rel_path=component["path"],
+                        title=component["name"],
+                        kind="component",
+                    ),
+                    "",
+                    self._component_body(component, result),
+                )
+            )
+
         counts = {
             "devices": len(ctx.devices),
+            "components": len(ctx.component_records),
             "areas": len(ctx.area_names),
             "integrations": len(integration_records),
             "automations": len(ctx.automations),
@@ -888,6 +906,7 @@ class DocumentorGenerator:
             "counts": counts,
             "areas": area_records,
             "integrations": integration_records,
+            "components": ctx.component_records,
             "scripts": script_records,
             "helpers": helper_records,
             "types": type_records,
@@ -1100,6 +1119,71 @@ class DocumentorGenerator:
             lines.extend(f"- {item}" for item in related)
             lines.append("")
 
+        components = data.get("components") or []
+        device_components: list[dict[str, Any]] = []
+        if isinstance(components, list) and components:
+            lines.extend(["### Components", ""])
+            for component in components:
+                if not isinstance(component, dict):
+                    continue
+                name = str(component.get("name") or "").strip()
+                if not name:
+                    continue
+                slug = self._unique_slug(slugify(name), ctx.component_slugs)
+                path = f"components/{slug}.md"
+                summary = str(component.get("summary") or "").strip()
+                component_type = str(component.get("type") or "").strip()
+                specs = component.get("specs") or {}
+                manuals = component.get("manuals") or []
+                docs = component.get("docs") or []
+
+                lines.append(f"#### {name}")
+                lines.append("")
+                if component_type:
+                    lines.append(f"**Type:** {component_type}  ")
+                lines.append(
+                    f"**Component page:** {_link(name, f'../{path}')}"
+                )
+                lines.append("")
+                if summary:
+                    lines.extend([summary, ""])
+                if isinstance(specs, dict) and specs:
+                    lines.extend(["| Item | Value |", "| --- | --- |"])
+                    for key, value in specs.items():
+                        lines.append(f"| {_cell(key)} | {_cell(value)} |")
+                    lines.append("")
+                manual_rows = self._manual_rows(manuals, result)
+                if manual_rows:
+                    lines.extend(["| Document | Open |", "| --- | --- |"])
+                    lines.extend(manual_rows)
+                    lines.append("")
+                doc_rows = self._doc_rows(docs)
+                if doc_rows:
+                    lines.extend(doc_rows)
+                    lines.append("")
+
+                ctx.component_records.append(
+                    {
+                        "name": name,
+                        "type": component_type or None,
+                        "summary": summary or None,
+                        "specs": specs if isinstance(specs, dict) else {},
+                        "manuals": self._manual_records(manuals, result),
+                        "docs": self._doc_records(docs),
+                        "controller_id": device.id,
+                        "controller_name": self._device_name(device),
+                        "controller_path": plan.rel_path,
+                        "path": path,
+                    }
+                )
+                device_components.append(
+                    {
+                        "name": name,
+                        "path": path,
+                        "type": component_type or None,
+                    }
+                )
+
         entities = sorted(
             ctx.by_device.get(device.id, []),
             key=lambda item: self._entity_name(item).lower(),
@@ -1161,6 +1245,7 @@ class DocumentorGenerator:
             "manuals": self._manual_records(data.get("manuals"), result),
             "docs": self._doc_records(data.get("docs")),
             "related": self._related_records(data.get("related")),
+            "components": device_components,
             "entities": entity_records,
         }
         return "\n".join(lines), record
@@ -1974,6 +2059,81 @@ class DocumentorGenerator:
             )
         return "\n".join(lines)
 
+    def _component_body(
+        self, record: dict[str, Any], result: GenerationResult
+    ) -> str:
+        lines = [record.get("summary") or "_No summary yet._", ""]
+        lines.extend(["| Field | Value |", "| --- | --- |"])
+        if record.get("type"):
+            lines.append(f"| **Type** | {_cell(record['type'])} |")
+        controller_link = _link(
+            record["controller_name"], f"../{record['controller_path']}"
+        )
+        lines.append(f"| **Controller** | {controller_link} |")
+        lines.append("")
+
+        lines.extend(["### Specification", ""])
+        specs = record.get("specs") or {}
+        if specs:
+            lines.extend(["| Item | Value |", "| --- | --- |"])
+            for key, value in specs.items():
+                lines.append(f"| {_cell(key)} | {_cell(value)} |")
+        else:
+            lines.append("_No specification recorded yet._")
+        lines.append("")
+
+        lines.extend(["### Manuals and references", ""])
+        manuals = record.get("manuals") or []
+        docs = record.get("docs") or []
+        if manuals:
+            lines.extend(["| Document | Open |", "| --- | --- |"])
+            for manual in manuals:
+                title = manual.get("title") or "Manual"
+                label = (
+                    _link(title, manual["url"])
+                    if manual.get("url")
+                    else _cell(title)
+                )
+                detail = (
+                    f"`{manual['file']}`"
+                    if manual.get("exists")
+                    else f"missing: `{manual.get('file')}`"
+                )
+                lines.append(f"| {label} | {detail} |")
+        for doc in docs:
+            if doc.get("url"):
+                lines.append(
+                    f"- {_link(doc.get('title') or doc['url'], doc['url'])}"
+                )
+        if not manuals and not docs:
+            lines.append("_No manual or reference recorded yet._")
+
+        return "\n".join(lines)
+
+    def _components_index_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [
+            "# All components",
+            "",
+            "Hardware that Home Assistant does not know about, listed under the",
+            "device that controls it.",
+            "",
+            "| Component | Type | Controller | Manual |",
+            "| --- | --- | --- | --- |",
+        ]
+        for record in sorted(records, key=lambda item: item["name"].lower()):
+            label = _link(record["name"], Path(record["path"]).name)
+            controller = _link(
+                record["controller_name"], f"../{record['controller_path']}"
+            )
+            manual = "yes" if record.get("manuals") else "—"
+            lines.append(
+                f"| {label} | {_cell(record.get('type'))} | "
+                f"{controller} | {manual} |"
+            )
+        if not records:
+            lines.append("| _None_ | — | — | — |")
+        return "\n".join(lines)
+
     def _areas_index_body(self, records: list[dict[str, Any]]) -> str:
         lines = [
             "| Area | Devices | Integrations |",
@@ -2040,6 +2200,7 @@ class DocumentorGenerator:
             f"- Devices: **{counts['devices']}**",
             f"- Areas: **{counts['areas']}**",
             f"- Integrations: **{counts['integrations']}**",
+            f"- Components: **{counts['components']}**",
             f"- Device types: **{counts['types']}**",
             f"- Automations: **{counts['automations']}**",
             f"- Scripts: **{counts['scripts']}**",
@@ -2095,6 +2256,7 @@ class DocumentorGenerator:
             "| [Automations](automations.md) | Every automation, with last triggered |",
             "| [Scripts](scripts.md) | Every script, with last triggered |",
             "| [Helpers](helpers/index.md) | Input helpers grouped by type |",
+            "| [Components](components/index.md) | Hardware with no HA device, under its controller |",
             "",
             "## Areas",
             "",
@@ -2305,6 +2467,14 @@ class DocumentorGenerator:
             result.warnings.append(f"could not write build pointer: {err}")
 
         try:
+            _atomic_write(
+                self.output_dir / "components" / "index.md",
+                self._components_index_body(index.get("components", [])),
+            )
+        except OSError as err:
+            result.warnings.append(f"could not write components index: {err}")
+
+        try:
             print_md = self._print_document(pages)
             _atomic_write(self.output_dir / "print.md", print_md)
         except OSError as err:
@@ -2379,6 +2549,7 @@ class DocumentorGenerator:
         deleted. Every removal is recoverable from the version archives.
         """
         planned = {plan.rel_path for plan, _, _ in pages}
+        planned.add("components/index.md")
         for folder in ("devices", "areas", "automations", "integrations"):
             directory = self.output_dir / folder
             if not directory.is_dir():
@@ -2608,7 +2779,13 @@ class DocumentorGenerator:
         order.extend(
             plan.rel_path
             for plan, _, _ in pages
-            if plan.kind in ("integration", "automation", "script", "helper")
+            if plan.kind in (
+                "integration",
+                "automation",
+                "script",
+                "helper",
+                "component",
+            )
         )
         order.extend(
             plan.rel_path
