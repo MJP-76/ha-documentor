@@ -150,8 +150,11 @@ class DocumentorSiteView(HomeAssistantView):
         if runtime is None:
             raise web.HTTPNotFound
 
-        root = runtime.site_dir
         relative = path.strip("/")
+        if relative == "_status":
+            return self.json({"ok": True, "site": runtime.site_dir.is_dir()})
+
+        root = runtime.site_dir
         if relative == "_versions" or relative.startswith("_versions/"):
             root = runtime.versions_dir
             relative = relative[len("_versions") :].lstrip("/")

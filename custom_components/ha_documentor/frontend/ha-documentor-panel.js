@@ -142,6 +142,19 @@ class DocumentorPanel extends HTMLElement {
    * Home Assistant authenticates web views by header or signed URL, and an
    * iframe can send neither. Trade a websocket ticket for an HttpOnly cookie.
    */
+  async _probeSession() {
+    try {
+      const response = await this._withTimeout(
+        fetch(`${SITE}/_status`, { cache: "no-store" }),
+        8000,
+        "session probe"
+      );
+      return response.ok;
+    } catch (err) {
+      return false;
+    }
+  }
+
   async _ensureSession() {
     if (this._session) return true;
     try {
@@ -152,13 +165,18 @@ class DocumentorPanel extends HTMLElement {
         "site_ticket"
       );
       this._setStep("Opening documentation…");
-      const response = await this._withTimeout(
-        fetch(result.url, { cache: "no-store", redirect: "follow" }),
-        10000,
-        "ticket exchange"
-      );
-      this._session = response.ok;
-      console.info("[ha-documentor] ticket exchange", response.status);
+      try {
+        await this._withTimeout(
+          fetch(result.url, { cache: "no-store", redirect: "follow" }),
+          10000,
+          "ticket exchange"
+        );
+      } catch (err) {
+        // The redirect lands on 404 when the site is not built yet; the cookie
+        // is still set, so the probe below is the authority.
+      }
+      this._setStep("Verifying access…");
+      this._session = await this._probeSession();
     } catch (err) {
       console.error("[ha-documentor] session failed", err);
       this._session = false;
@@ -170,6 +188,9 @@ class DocumentorPanel extends HTMLElement {
     try {
       return await this._fetchJSON(STAMP_URL);
     } catch (err) {
+      // A missing site also 404s. Only re-authenticate when the session probe
+      // says the cookie is no longer valid.
+      if (await this._probeSession()) return null;
       this._session = false;
       if (!(await this._ensureSession())) return null;
       try {
