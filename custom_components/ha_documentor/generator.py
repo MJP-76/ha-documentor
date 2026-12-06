@@ -1482,6 +1482,12 @@ class DocumentorGenerator:
                         existing = existing.replace(
                             "# House documentation\n", "# Overview\n", 1
                         )
+                    if plan.kind == "integrations-index" and existing.startswith(
+                        "# Integrations\n"
+                    ):
+                        existing = existing.replace(
+                            "# Integrations\n", "# All integrations\n", 1
+                        )
 
                     if plan.has_front_matter:
                         raw, _ = split_front_matter(existing)
