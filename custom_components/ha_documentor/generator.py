@@ -390,17 +390,24 @@ class DocumentorGenerator:
         }
 
         # Identifiers are contractually (domain, value), but a custom
-        # integration can store a longer tuple; never unpack blindly.
+        # integration can store a longer tuple (solax_modbus uses three).
+        # Never unpack blindly, and report it once per integration.
+        non_standard: dict[str, list[str]] = {}
         for device in all_devices:
             for identifier in device.identifiers:
                 if identifier and len(identifier) != 2:
-                    _LOGGER.warning(
-                        "Device %s (%s) has a non-standard identifier %r; "
-                        "only its first part is used",
-                        self._device_name(device),
-                        device.id,
-                        identifier,
+                    domain = str(identifier[0])
+                    non_standard.setdefault(domain, []).append(
+                        self._device_name(device)
                     )
+        for domain, names in non_standard.items():
+            _LOGGER.warning(
+                "%s registers non-standard device identifiers (%d devices, "
+                "e.g. %s); only the first part is used",
+                domain,
+                len(names),
+                names[0],
+            )
         own_device_ids = {
             device.id
             for device in all_devices

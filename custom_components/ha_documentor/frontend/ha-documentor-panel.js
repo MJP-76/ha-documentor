@@ -313,4 +313,6 @@ class DocumentorPanel extends HTMLElement {
   }
 }
 
-customElements.define("ha-documentor-panel", DocumentorPanel);
+if (!customElements.get("ha-documentor-panel")) {
+  customElements.define("ha-documentor-panel", DocumentorPanel);
+}
