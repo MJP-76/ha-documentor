@@ -477,8 +477,9 @@ class DocumentorGenerator:
         if any(domain == "none" for domain in ctx.device_domains.values()):
             domains.add("none")
 
+        integration_slugs: set[str] = set()
         for domain in sorted(domains):
-            slug = self._unique_slug(slugify(domain), used_slugs)
+            slug = self._unique_slug(slugify(domain), integration_slugs)
             ctx.integration_paths[domain] = f"integrations/{slug}.md"
 
         for domain in domains:
@@ -532,7 +533,7 @@ class DocumentorGenerator:
         plans.append(
             PagePlan(
                 rel_path="integrations/index.md",
-                title="Integrations",
+                title="All integrations",
                 kind="integrations-index",
             )
         )
