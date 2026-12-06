@@ -220,7 +220,13 @@ class DocumentorPanel extends HTMLElement {
 
   async _refresh() {
     const stamp = await this._stamp();
-    if (stamp && stamp.built_at) {
+    if (stamp && stamp.ok === false) {
+      this._iframe.removeAttribute("src");
+      this._setStep("Build failed");
+      this._showBanner(
+        `Build failed: ${(stamp.detail || "see the add-on log").slice(0, 400)}`
+      );
+    } else if (stamp && stamp.built_at) {
       this._stampAt = stamp.built_at;
       this._iframe.src =
         `${SITE}/?v=${encodeURIComponent(stamp.built_at)}&theme=${this._theme()}`;

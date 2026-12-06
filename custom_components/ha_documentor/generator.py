@@ -389,10 +389,25 @@ class DocumentorGenerator:
             device.id: self._device_name(device) for device in all_devices
         }
 
+        # Identifiers are contractually (domain, value), but a custom
+        # integration can store a longer tuple; never unpack blindly.
+        for device in all_devices:
+            for identifier in device.identifiers:
+                if identifier and len(identifier) != 2:
+                    _LOGGER.warning(
+                        "Device %s (%s) has a non-standard identifier %r; "
+                        "only its first part is used",
+                        self._device_name(device),
+                        device.id,
+                        identifier,
+                    )
         own_device_ids = {
             device.id
             for device in all_devices
-            if any(domain == DOMAIN for domain, _ in device.identifiers)
+            if any(
+                identifier and identifier[0] == DOMAIN
+                for identifier in device.identifiers
+            )
         }
 
         by_device: dict[str, list[Any]] = {}
@@ -1747,9 +1762,10 @@ class DocumentorGenerator:
 
     def _network_rows(self, device: Any) -> list[tuple[str, str]]:
         macs = [
-            value
-            for kind, value in device.connections
-            if kind == dr.CONNECTION_NETWORK_MAC
+            connection[1]
+            for connection in device.connections
+            if len(connection) >= 2
+            and connection[0] == dr.CONNECTION_NETWORK_MAC
         ]
         url = device.configuration_url or ""
         host = urlparse(url).hostname if url else None
