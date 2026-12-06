@@ -2467,6 +2467,7 @@ class DocumentorGenerator:
             result.warnings.append(f"could not write build pointer: {err}")
 
         try:
+            (self.output_dir / "components").mkdir(parents=True, exist_ok=True)
             _atomic_write(
                 self.output_dir / "components" / "index.md",
                 self._components_index_body(index.get("components", [])),
