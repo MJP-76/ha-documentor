@@ -17,7 +17,10 @@ and it never writes secrets.
 
 ## Features
 
-- One page per device, area and automation, generated from the registries.
+- One page per device, area, integration, automation and script, generated from
+  the registries; helpers grouped by type.
+- The same devices reachable by **area**, by **integration**, and by **device
+  type** (the entity kinds a device exposes), with links between all views.
 - Authored YAML front matter per page, never overwritten by regeneration:
   summary, specification, manuals, reference links, related devices, controls.
 - Evidence of stale automations: last triggered and Active/Aging/Stale/Never run.
@@ -152,6 +155,17 @@ Rules:
 - Automation triggers, conditions and actions are not parsed or stored. What an
   automation does is authored in `summary` and `controls`.
 - A page whose markers or YAML are broken is reported and left untouched.
+
+## Browsing
+
+| View | Shows |
+|---|---|
+| Areas | Each room's integrations, devices, automations, scripts and helpers |
+| Integrations | Installed integrations with version, docs, issue tracker and devices |
+| Device types | Devices grouped by the entities they expose (light, sensor, …) |
+| Devices | Every device with its integration and area |
+| Automations / Scripts | Per-item pages with last triggered and staleness |
+| Helpers | Input helpers grouped by type |
 
 ## Services and entities
 

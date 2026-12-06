@@ -136,6 +136,18 @@ _THEME_SYNC_JS = """\
 })();
 """
 
+_HELPER_DOMAINS = {
+    "input_boolean",
+    "input_number",
+    "input_text",
+    "input_select",
+    "input_datetime",
+    "input_button",
+    "counter",
+    "timer",
+    "schedule",
+}
+
 _MEDIA_PREFIX = "/media/"
 _MEDIA_URL_PREFIX = "/media/local/"
 
@@ -151,11 +163,21 @@ class PagePlan:
     area_id: str | None = None
     automation_id: str | None = None
     integration_domain: str | None = None
+    script_id: str | None = None
+    helper_domain: str | None = None
+    device_type: str | None = None
 
     @property
     def has_front_matter(self) -> bool:
         """Whether this page carries authored knowledge."""
-        return self.kind in ("device", "area", "automation", "integration")
+        return self.kind in (
+            "device",
+            "area",
+            "automation",
+            "script",
+            "helper",
+            "integration",
+        )
 
 
 @dataclass(slots=True)
@@ -170,6 +192,12 @@ class BuildContext:
     by_device: dict[str, list[Any]] = field(default_factory=dict)
     automations: list[Any] = field(default_factory=list)
     automation_paths: dict[str, str] = field(default_factory=dict)
+    script_paths: dict[str, str] = field(default_factory=dict)
+    helper_paths: dict[str, str] = field(default_factory=dict)
+    type_paths: dict[str, str] = field(default_factory=dict)
+    scripts: list[Any] = field(default_factory=list)
+    helpers: dict[str, list[Any]] = field(default_factory=dict)
+    device_types: dict[str, list[str]] = field(default_factory=dict)
     integration_paths: dict[str, str] = field(default_factory=dict)
     integration_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     device_domains: dict[str, str] = field(default_factory=dict)
@@ -374,6 +402,7 @@ class DocumentorGenerator:
                 "name": integration.name,
                 "docs": integration.documentation,
                 "issues": integration.issue_tracker,
+                "version": integration.version,
             }
 
     # -------------------------------------------------------------------- plan
@@ -381,6 +410,19 @@ class DocumentorGenerator:
     def _plan(self) -> list[PagePlan]:
         """Work out paths and titles, and gather registry facts."""
         ctx = self._context
+        ctx.area_paths = {}
+        ctx.device_paths = {}
+        ctx.automation_paths = {}
+        ctx.script_paths = {}
+        ctx.helper_paths = {}
+        ctx.type_paths = {}
+        ctx.integration_paths = {}
+        ctx.integration_meta = {}
+        ctx.device_domains = {}
+        ctx.entity_paths = {}
+        ctx.entity_devices = {}
+        ctx.device_types = {}
+        ctx.helpers = {}
         ctx.entries = {
             entry.entry_id: entry
             for entry in self.hass.config_entries.async_entries()
@@ -428,6 +470,8 @@ class DocumentorGenerator:
             if entry.disabled_by is not None or entry.domain == DOMAIN:
                 continue
             if entry.device_id is None:
+                if entry.domain in _HELPER_DOMAINS:
+                    continue
                 if entry.domain not in ("automation", "script"):
                     orphans.append(entry)
                 continue
@@ -436,6 +480,11 @@ class DocumentorGenerator:
             by_device.setdefault(entry.device_id, []).append(entry)
         ctx.by_device = by_device
         ctx.orphans = orphans
+        for device_id, entries in by_device.items():
+            for entry in entries:
+                bucket = ctx.device_types.setdefault(entry.domain, [])
+                if device_id not in bucket:
+                    bucket.append(device_id)
 
         ctx.automations = sorted(
             (
@@ -445,6 +494,21 @@ class DocumentorGenerator:
             ),
             key=lambda item: self._entity_name(item).lower(),
         )
+        ctx.scripts = sorted(
+            (
+                entry
+                for entry in self._entities.entities.values()
+                if entry.domain == "script" and entry.disabled_by is None
+            ),
+            key=lambda item: self._entity_name(item).lower(),
+        )
+        for entry in self._entities.entities.values():
+            if entry.disabled_by is not None:
+                continue
+            if entry.domain in _HELPER_DOMAINS:
+                ctx.helpers.setdefault(entry.domain, []).append(entry)
+        for items in ctx.helpers.values():
+            items.sort(key=lambda item: self._entity_name(item).lower())
 
         documentable = [
             device
@@ -482,6 +546,23 @@ class DocumentorGenerator:
             slug = self._unique_slug(slugify(domain), integration_slugs)
             ctx.integration_paths[domain] = f"integrations/{slug}.md"
 
+        script_slugs: set[str] = set()
+        for entry in ctx.scripts:
+            slug = self._unique_slug(
+                slugify(self._entity_name(entry)), script_slugs
+            )
+            ctx.script_paths[entry.entity_id] = f"scripts/{slug}.md"
+
+        helper_slugs: set[str] = set()
+        for domain in sorted(ctx.helpers):
+            slug = self._unique_slug(slugify(domain), helper_slugs)
+            ctx.helper_paths[domain] = f"helpers/{slug}.md"
+
+        type_slugs: set[str] = set()
+        for domain in sorted(ctx.device_types):
+            slug = self._unique_slug(slugify(domain), type_slugs)
+            ctx.type_paths[domain] = f"types/{slug}.md"
+
         for domain in domains:
             if domain == "none":
                 ctx.integration_meta[domain] = {
@@ -489,6 +570,7 @@ class DocumentorGenerator:
                     "docs": None,
                     "issues": None,
                     "entries": 0,
+                    "version": None,
                 }
                 continue
             info = self._integrations.get(domain, {})
@@ -499,6 +581,7 @@ class DocumentorGenerator:
                 "docs": info.get("docs"),
                 "issues": info.get("issues"),
                 "entries": len(domain_entries),
+                "version": info.get("version"),
             }
 
         plans = [
@@ -519,6 +602,14 @@ class DocumentorGenerator:
                     area_id=area_id,
                 )
             )
+        plans.append(
+            PagePlan(
+                rel_path="areas/index.md",
+                title="All areas",
+                kind="areas-index",
+            )
+        )
+
         for domain in sorted(
             domains, key=lambda item: ctx.integration_meta[item]["name"].lower()
         ):
@@ -538,6 +629,53 @@ class DocumentorGenerator:
             )
         )
 
+        for entry in ctx.scripts:
+            plans.append(
+                PagePlan(
+                    rel_path=ctx.script_paths[entry.entity_id],
+                    title=self._entity_name(entry),
+                    kind="script",
+                    script_id=entry.entity_id,
+                )
+            )
+        plans.append(
+            PagePlan(rel_path="scripts.md", title="Scripts", kind="scripts")
+        )
+
+        for domain in sorted(ctx.helpers):
+            plans.append(
+                PagePlan(
+                    rel_path=ctx.helper_paths[domain],
+                    title=domain.replace("_", " ").title(),
+                    kind="helper",
+                    helper_domain=domain,
+                )
+            )
+        plans.append(
+            PagePlan(
+                rel_path="helpers/index.md",
+                title="All helpers",
+                kind="helpers-index",
+            )
+        )
+
+        for domain in sorted(ctx.device_types):
+            plans.append(
+                PagePlan(
+                    rel_path=ctx.type_paths[domain],
+                    title=domain.replace("_", " ").title(),
+                    kind="device-type",
+                    device_type=domain,
+                )
+            )
+        plans.append(
+            PagePlan(
+                rel_path="types/index.md",
+                title="All types",
+                kind="types-index",
+            )
+        )
+
         for device in documentable:
             plans.append(
                 PagePlan(
@@ -547,6 +685,14 @@ class DocumentorGenerator:
                     device_id=device.id,
                 )
             )
+        plans.append(
+            PagePlan(
+                rel_path="devices/index.md",
+                title="All devices",
+                kind="devices-index",
+            )
+        )
+
         for entry in ctx.automations:
             slug = self._unique_slug(
                 slugify(self._entity_name(entry)), used_slugs
@@ -632,6 +778,9 @@ class DocumentorGenerator:
         area_records: list[dict[str, Any]] = []
         automation_records: list[dict[str, Any]] = []
         integration_records: list[dict[str, Any]] = []
+        script_records: list[dict[str, Any]] = []
+        helper_records: list[dict[str, Any]] = []
+        type_records: list[dict[str, Any]] = []
 
         for plan in plans:
             raw, data, error = front_matter.get(
@@ -653,8 +802,27 @@ class DocumentorGenerator:
             elif plan.kind == "integration":
                 body, record = self._integration_body(plan, data, result)
                 integration_records.append(record)
+            elif plan.kind == "areas-index":
+                body = self._areas_index_body(area_records)
+            elif plan.kind == "devices-index":
+                body = self._devices_index_body(device_records)
             elif plan.kind == "integrations-index":
                 body = self._integrations_index_body(integration_records)
+            elif plan.kind == "script":
+                body, record = self._script_body(plan, data, result)
+                script_records.append(record)
+            elif plan.kind == "scripts":
+                body = self._scripts_body(script_records)
+            elif plan.kind == "helper":
+                body, record = self._helper_body(plan, data, result)
+                helper_records.append(record)
+            elif plan.kind == "helpers-index":
+                body = self._helpers_index_body(helper_records)
+            elif plan.kind == "device-type":
+                body, record = self._type_body(plan, data, result)
+                type_records.append(record)
+            elif plan.kind == "types-index":
+                body = self._types_index_body(type_records)
             elif plan.kind == "automations":
                 body = self._automations_body(ctx.automations)
             elif plan.kind == "orphans":
@@ -667,7 +835,11 @@ class DocumentorGenerator:
         counts = {
             "devices": len(ctx.devices),
             "areas": len(ctx.area_names),
+            "integrations": len(integration_records),
             "automations": len(ctx.automations),
+            "scripts": len(ctx.scripts),
+            "helpers": sum(len(items) for items in ctx.helpers.values()),
+            "types": len(type_records),
             "entities": sum(len(items) for items in ctx.by_device.values()),
             "orphans": len(ctx.orphans),
         }
@@ -678,6 +850,9 @@ class DocumentorGenerator:
             "counts": counts,
             "areas": area_records,
             "integrations": integration_records,
+            "scripts": script_records,
+            "helpers": helper_records,
+            "types": type_records,
             "devices": device_records,
             "automations": automation_records,
             "unassigned_entities": [
@@ -718,6 +893,20 @@ class DocumentorGenerator:
         return dump_front_matter(self._front_matter_defaults(plan))
 
     def _front_matter_defaults(self, plan: PagePlan) -> dict[str, Any]:
+        if plan.kind == "script":
+            return {
+                "script_id": plan.script_id,
+                "summary": "",
+                "controls": [],
+                "docs": [],
+                "related": [],
+            }
+        if plan.kind == "helper":
+            return {
+                "domain": plan.helper_domain,
+                "summary": "",
+                "docs": [],
+            }
         if plan.kind == "integration":
             return {
                 "domain": plan.integration_domain,
@@ -803,6 +992,18 @@ class DocumentorGenerator:
                 rows.append(("Integration", _link(label, integration_docs)))
             else:
                 rows.append(("Integration", _cell(label)))
+
+        type_links = []
+        for domain in sorted(
+            {item.domain for item in ctx.by_device.get(device.id, [])}
+        ):
+            path = ctx.type_paths.get(domain)
+            if path:
+                type_links.append(
+                    _link(domain.replace("_", " ").title(), f"../{path}")
+                )
+        if type_links:
+            rows.append(("Types", ", ".join(type_links)))
 
         for label, value in (
             ("Manufacturer", device.manufacturer),
@@ -1017,6 +1218,271 @@ class DocumentorGenerator:
             return []
         return [item for item in related if isinstance(item, dict)]
 
+    # ------------------------------------------------------------- scripts
+
+    def _script_body(
+        self,
+        plan: PagePlan,
+        data: dict[str, Any],
+        result: GenerationResult,
+    ) -> tuple[str, dict[str, Any]]:
+        ctx = self._context
+        entry = next(
+            (item for item in ctx.scripts if item.entity_id == plan.script_id),
+            None,
+        )
+        if entry is None:
+            return "_Script no longer exists._", {}
+
+        record = self._automation_record(entry)
+        summary = str(data.get("summary") or "").strip()
+
+        lines = [summary or "_No summary yet._", ""]
+        lines.extend(["| Field | Value |", "| --- | --- |"])
+        lines.append(f"| **Entity** | {_code(entry.entity_id)} |")
+        lines.append(f"| **Script ID** | {_code(record['id'])} |")
+        lines.append(f"| **Mode** | {_cell(record['mode'])} |")
+        lines.append("")
+
+        lines.append("### Controls")
+        lines.append("")
+        controls = data.get("controls") or []
+        if isinstance(controls, list) and controls:
+            for control in controls:
+                control_id = str(control)
+                path = ctx.entity_paths.get(control_id)
+                if path:
+                    device_id = ctx.entity_devices.get(control_id)
+                    label = ctx.device_names.get(device_id or "", control_id)
+                    lines.append(
+                        f"- {_code(control_id)} — "
+                        f"{_link(label, os.path.relpath(path, 'scripts'))}"
+                    )
+                else:
+                    lines.append(f"- {_code(control_id)}")
+        else:
+            lines.append("_No controls recorded yet._")
+        lines.append("")
+
+        docs = self._doc_rows(data.get("docs"))
+        if docs:
+            lines.extend(["### References", ""])
+            lines.extend(docs)
+            lines.append("")
+
+        related = self._related_rows(data.get("related"), result, "scripts")
+        if related:
+            lines.extend(["### Related devices", ""])
+            lines.extend(f"- {item}" for item in related)
+            lines.append("")
+
+        return "\n".join(lines), {
+            "entity_id": entry.entity_id,
+            "id": record["id"],
+            "name": plan.title,
+            "path": plan.rel_path,
+            "mode": record["mode"],
+            "summary": summary or None,
+            "controls": [str(item) for item in controls]
+            if isinstance(controls, list)
+            else [],
+            "last_triggered": record["last_triggered"],
+            "status": record["status"],
+        }
+
+    def _scripts_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [f"**Scripts:** {len(records)}", ""]
+        if not records:
+            lines.append("_No scripts are defined._")
+            return "\n".join(lines)
+        lines.extend(
+            [
+                "| Script | Entity | Mode | Last triggered | Status |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for record in records:
+            name = _link(record["name"], record["path"])
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        name,
+                        _code(record["entity_id"]),
+                        _cell(record["mode"]),
+                        _cell(record["last_triggered"]),
+                        _cell(record["status"]),
+                    )
+                )
+                + " |"
+            )
+        return "\n".join(lines)
+
+    # -------------------------------------------------------------- helpers
+
+    def _helper_body(
+        self,
+        plan: PagePlan,
+        data: dict[str, Any],
+        result: GenerationResult,
+    ) -> tuple[str, dict[str, Any]]:
+        ctx = self._context
+        domain = plan.helper_domain or ""
+        entries = ctx.helpers.get(domain, [])
+        summary = str(data.get("summary") or "").strip()
+
+        lines = [summary or "_No summary yet._", ""]
+        lines.extend(["| Field | Value |", "| --- | --- |"])
+        lines.append(f"| **Domain** | {_code(domain)} |")
+        lines.append(f"| **Helpers** | {len(entries)} |")
+        lines.append("")
+
+        lines.append("### Helpers")
+        lines.append("")
+        if entries:
+            lines.extend(
+                [
+                    "| Helper | Entity | Area |",
+                    "| --- | --- | --- |",
+                ]
+            )
+            for entry in entries:
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        (
+                            _cell(self._entity_name(entry)),
+                            _code(entry.entity_id),
+                            _cell(
+                                ctx.area_names.get(entry.area_id or "", "—")
+                            ),
+                        )
+                    )
+                    + " |"
+                )
+        else:
+            lines.append("_None._")
+        lines.append("")
+
+        docs = self._doc_rows(data.get("docs"))
+        if docs:
+            lines.extend(["### References", ""])
+            lines.extend(docs)
+            lines.append("")
+
+        return "\n".join(lines), {
+            "domain": domain,
+            "name": plan.title,
+            "path": plan.rel_path,
+            "summary": summary or None,
+            "helpers": [entry.entity_id for entry in entries],
+        }
+
+    def _helpers_index_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [
+            "Helpers are input and utility entities that have no device.",
+            "",
+            "| Type | Domain | Helpers |",
+            "| --- | --- | --- |",
+        ]
+        for record in sorted(records, key=lambda item: item["name"].lower()):
+            label = _link(record["name"], Path(record["path"]).name)
+            lines.append(
+                f"| {label} | {_code(record['domain'])} | "
+                f"{len(record['helpers'])} |"
+            )
+        return "\n".join(lines)
+
+    # ---------------------------------------------------------- device types
+
+    def _type_body(
+        self,
+        plan: PagePlan,
+        data: dict[str, Any],
+        result: GenerationResult,
+    ) -> tuple[str, dict[str, Any]]:
+        ctx = self._context
+        domain = plan.device_type or ""
+        ids = set(ctx.device_types.get(domain, []))
+        members = [device for device in ctx.devices if device.id in ids]
+
+        lines = [
+            f"Devices that expose at least one {_code(domain)} entity.",
+            "",
+            f"**Devices:** {len(members)}",
+            "",
+        ]
+        if members:
+            lines.extend(
+                [
+                    "| Device | Manufacturer | Model | Area | Integration |",
+                    "| --- | --- | --- | --- | --- |",
+                ]
+            )
+            for device in sorted(
+                members, key=lambda item: self._device_name(item).lower()
+            ):
+                path = ctx.device_paths.get(device.id)
+                label = (
+                    _link(self._device_name(device), f"../{path}")
+                    if path
+                    else _cell(self._device_name(device))
+                )
+                integration_domain = ctx.device_domains.get(device.id, "")
+                integration_path = ctx.integration_paths.get(integration_domain)
+                integration = (
+                    _link(
+                        ctx.integration_meta[integration_domain]["name"],
+                        os.path.relpath(integration_path, "types"),
+                    )
+                    if integration_path
+                    else _cell(
+                        ctx.integration_meta.get(integration_domain, {}).get(
+                            "name"
+                        )
+                    )
+                )
+                area = ctx.area_names.get(
+                    self._device_area_id(device) or "", "Unassigned"
+                )
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        (
+                            label,
+                            _cell(device.manufacturer),
+                            _cell(device.model),
+                            _cell(area),
+                            integration,
+                        )
+                    )
+                    + " |"
+                )
+        else:
+            lines.append("_No devices expose this entity type._")
+
+        return "\n".join(lines), {
+            "domain": domain,
+            "name": plan.title,
+            "path": plan.rel_path,
+            "devices": len(members),
+        }
+
+    def _types_index_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [
+            "Devices grouped by the kinds of entities they expose.",
+            "",
+            "| Type | Domain | Devices |",
+            "| --- | --- | --- |",
+        ]
+        for record in sorted(records, key=lambda item: item["name"].lower()):
+            label = _link(record["name"], Path(record["path"]).name)
+            lines.append(
+                f"| {label} | {_code(record['domain'])} | "
+                f"{record['devices']} |"
+            )
+        return "\n".join(lines)
+
     # --------------------------------------------------------- automation page
 
     def _automation_body(
@@ -1109,29 +1575,141 @@ class DocumentorGenerator:
         ]
         entity_total = sum(len(ctx.by_device.get(device.id, [])) for device in members)
 
+        groups: dict[str, list[Any]] = {}
+        for device in members:
+            domain = ctx.device_domains.get(device.id, "none")
+            groups.setdefault(domain, []).append(device)
+
+        automations = [
+            entry
+            for entry in ctx.automations
+            if entry.area_id == plan.area_id
+        ]
+        scripts = [
+            entry for entry in ctx.scripts if entry.area_id == plan.area_id
+        ]
+        helpers = [
+            entry
+            for entries in ctx.helpers.values()
+            for entry in entries
+            if entry.area_id == plan.area_id
+        ]
+
         summary = str(data.get("summary") or "").strip()
         lines = [
             summary or "_No summary yet._",
             "",
             f"**Devices:** {len(members)}  ",
-            f"**Entities:** {entity_total}",
+            f"**Integrations:** {len(groups)}  ",
+            f"**Automations:** {len(automations)}  ",
+            f"**Scripts:** {len(scripts)}  ",
+            f"**Helpers:** {len(helpers)}",
             "",
-            "### Devices",
+            "### Integrations",
             "",
         ]
-        if members:
-            lines.append("| Device | Model | Entities |")
-            lines.append("| --- | --- | --- |")
-            for device in members:
-                path = ctx.device_paths.get(device.id)
-                name = self._device_name(device)
+        if groups:
+            lines.extend(
+                [
+                    "| Integration | Devices |",
+                    "| --- | --- |",
+                ]
+            )
+            for domain in sorted(
+                groups, key=lambda item: ctx.integration_meta[item]["name"].lower()
+            ):
+                path = ctx.integration_paths.get(domain)
+                name = ctx.integration_meta.get(domain, {}).get("name", domain)
                 label = _link(name, f"../{path}") if path else _cell(name)
-                lines.append(
-                    f"| {label} | {_cell(device.model)} | "
-                    f"{len(ctx.by_device.get(device.id, []))} |"
+                lines.append(f"| {label} | {len(groups[domain])} |")
+        else:
+            lines.append("_No integrations are represented in this area._")
+
+        lines.extend(["", "### Devices", ""])
+        if groups:
+            for domain in sorted(
+                groups, key=lambda item: ctx.integration_meta[item]["name"].lower()
+            ):
+                name = ctx.integration_meta.get(domain, {}).get("name", domain)
+                lines.extend([f"#### {name}", ""])
+                lines.extend(
+                    [
+                        "| Device | Model | Entities |",
+                        "| --- | --- | --- |",
+                    ]
                 )
+                for device in sorted(
+                    groups[domain], key=lambda item: self._device_name(item).lower()
+                ):
+                    path = ctx.device_paths.get(device.id)
+                    device_name = self._device_name(device)
+                    label = (
+                        _link(device_name, f"../{path}")
+                        if path
+                        else _cell(device_name)
+                    )
+                    lines.append(
+                        f"| {label} | {_cell(device.model)} | "
+                        f"{len(ctx.by_device.get(device.id, []))} |"
+                    )
+                lines.append("")
         else:
             lines.append("_No devices are assigned to this area._")
+            lines.append("")
+
+        lines.extend(["### Automations", ""])
+        if automations:
+            lines.extend(
+                ["| Automation | Entity |", "| --- | --- |"]
+            )
+            for entry in automations:
+                path = ctx.automation_paths.get(entry.entity_id)
+                label = (
+                    _link(self._entity_name(entry), f"../{path}")
+                    if path
+                    else _cell(self._entity_name(entry))
+                )
+                lines.append(f"| {label} | {_code(entry.entity_id)} |")
+        else:
+            lines.append("_None._")
+        lines.append("")
+
+        lines.extend(["### Scripts", ""])
+        if scripts:
+            lines.extend(["| Script | Entity |", "| --- | --- |"])
+            for entry in scripts:
+                path = ctx.script_paths.get(entry.entity_id)
+                label = (
+                    _link(self._entity_name(entry), f"../{path}")
+                    if path
+                    else _cell(self._entity_name(entry))
+                )
+                lines.append(f"| {label} | {_code(entry.entity_id)} |")
+        else:
+            lines.append("_None._")
+        lines.append("")
+
+        lines.extend(["### Helpers", ""])
+        if helpers:
+            lines.extend(
+                ["| Helper | Entity | Type |", "| --- | --- | --- |"]
+            )
+            for entry in helpers:
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        (
+                            _cell(self._entity_name(entry)),
+                            _code(entry.entity_id),
+                            _cell(
+                                entry.domain.replace("_", " ").title()
+                            ),
+                        )
+                    )
+                    + " |"
+                )
+        else:
+            lines.append("_None._")
 
         record = {
             "id": plan.area_id,
@@ -1139,6 +1717,10 @@ class DocumentorGenerator:
             "path": plan.rel_path,
             "summary": summary or None,
             "devices": [device.id for device in members],
+            "integrations": sorted(groups),
+            "automations": [entry.entity_id for entry in automations],
+            "scripts": [entry.entity_id for entry in scripts],
+            "helpers": [entry.entity_id for entry in helpers],
         }
         return "\n".join(lines), record
 
@@ -1250,8 +1832,30 @@ class DocumentorGenerator:
                 f"| **Issues / repository** | "
                 f"{_link('Issue tracker', meta['issues'])} |"
             )
+        if meta.get("version"):
+            lines.append(f"| **Version** | {_code(meta['version'])} |")
         lines.append(f"| **Devices** | {len(members)} |")
         lines.append(f"| **Config entries** | {meta.get('entries', 0)} |")
+        lines.append("")
+
+        area_counts: dict[str, int] = {}
+        for device in members:
+            area_id = self._device_area_id(device) or "unassigned"
+            area_counts[area_id] = area_counts.get(area_id, 0) + 1
+        lines.append("### Areas")
+        lines.append("")
+        if area_counts:
+            lines.extend(["| Area | Devices |", "| --- | --- |"])
+            for area_id in sorted(
+                area_counts,
+                key=lambda item: ctx.area_names.get(item, "Unassigned").lower(),
+            ):
+                name = ctx.area_names.get(area_id, "Unassigned")
+                path = ctx.area_paths.get(area_id)
+                label = _link(name, f"../{path}") if path else _cell(name)
+                lines.append(f"| {label} | {area_counts[area_id]} |")
+        else:
+            lines.append("_No devices are assigned to this integration._")
         lines.append("")
 
         lines.append("### Devices")
@@ -1304,6 +1908,7 @@ class DocumentorGenerator:
             "summary": summary or None,
             "docs": meta.get("docs"),
             "issues": meta.get("issues"),
+            "version": meta.get("version"),
             "entries": meta.get("entries", 0),
             "devices": len(members),
             "device_ids": [device.id for device in members],
@@ -1315,8 +1920,8 @@ class DocumentorGenerator:
             "Every integration with a configuration entry, and the devices it",
             "owns.",
             "",
-            "| Integration | Domain | Devices | Documentation |",
-            "| --- | --- | --- | --- |",
+            "| Integration | Domain | Version | Devices | Documentation |",
+            "| --- | --- | --- | --- | --- |",
         ]
         for record in sorted(records, key=lambda item: item["name"].lower()):
             label = _link(record["name"], Path(record["path"]).name)
@@ -1327,7 +1932,46 @@ class DocumentorGenerator:
             )
             lines.append(
                 f"| {label} | {_code(record['domain'])} | "
-                f"{record['devices']} | {docs} |"
+                f"{_code(record.get('version'))} | {record['devices']} | {docs} |"
+            )
+        return "\n".join(lines)
+
+    def _areas_index_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [
+            "| Area | Devices | Integrations |",
+            "| --- | --- | --- |",
+        ]
+        for record in sorted(records, key=lambda item: item["name"].lower()):
+            label = _link(record["name"], Path(record["path"]).name)
+            lines.append(
+                f"| {label} | {len(record['devices'])} | "
+                f"{len(record['integrations'])} |"
+            )
+        return "\n".join(lines)
+
+    def _devices_index_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [
+            "Every device, with its integration and area.",
+            "",
+            "| Device | Integration | Area | Model |",
+            "| --- | --- | --- | --- |",
+        ]
+        for record in sorted(
+            records, key=lambda item: (item["name"].lower())
+        ):
+            label = _link(record["name"], Path(record["path"]).name)
+            integration = (record.get("integration") or {}).get("name")
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        label,
+                        _cell(integration),
+                        _cell(record.get("area") or "Unassigned"),
+                        _cell(record.get("model")),
+                    )
+                )
+                + " |"
             )
         return "\n".join(lines)
 
@@ -1357,7 +2001,11 @@ class DocumentorGenerator:
             "",
             f"- Devices: **{counts['devices']}**",
             f"- Areas: **{counts['areas']}**",
+            f"- Integrations: **{counts['integrations']}**",
+            f"- Device types: **{counts['types']}**",
             f"- Automations: **{counts['automations']}**",
+            f"- Scripts: **{counts['scripts']}**",
+            f"- Helpers: **{counts['helpers']}**",
             f"- Entities: **{counts['entities']}**",
             f"- Unassigned entities: **{counts['orphans']}**",
             f"- Devices without a summary: **{missing_summary}**",
@@ -1397,6 +2045,18 @@ class DocumentorGenerator:
             "",
             "Durable decisions are not copied here. They live in the OpenCode",
             "add-on's decision notes, read with `recall_decisions`.",
+            "",
+            "## Browse",
+            "",
+            "| View | Shows |",
+            "| --- | --- |",
+            "| [Areas](areas/index.md) | Rooms, with their integrations and devices |",
+            "| [Integrations](integrations/index.md) | Installed integrations and their devices |",
+            "| [Device types](types/index.md) | Devices grouped by the entities they expose |",
+            "| [Devices](devices/index.md) | Every device with its integration and area |",
+            "| [Automations](automations.md) | Every automation, with last triggered |",
+            "| [Scripts](scripts.md) | Every script, with last triggered |",
+            "| [Helpers](helpers/index.md) | Input helpers grouped by type |",
             "",
             "## Areas",
             "",
@@ -1738,6 +2398,11 @@ class DocumentorGenerator:
                 f"automation|{entry.entity_id}|{getattr(entry, 'unique_id', '') or ''}"
                 f"|{self._entity_name(entry)}"
             )
+        for entry in ctx.scripts:
+            items.append(f"script|{entry.entity_id}|{self._entity_name(entry)}")
+        for domain, entries in ctx.helpers.items():
+            for entry in entries:
+                items.append(f"helper|{domain}|{entry.entity_id}")
         for domain, meta in ctx.integration_meta.items():
             items.append(f"integration|{domain}|{meta.get('entries', 0)}")
         return hashlib.sha256("\n".join(sorted(items)).encode("utf-8")).hexdigest()[:16]
@@ -1902,7 +2567,7 @@ class DocumentorGenerator:
         order.extend(
             plan.rel_path
             for plan, _, _ in pages
-            if plan.kind in ("integration", "automation")
+            if plan.kind in ("integration", "automation", "script", "helper")
         )
         order.extend(
             plan.rel_path
@@ -1928,8 +2593,31 @@ class DocumentorGenerator:
             except OSError:
                 continue
             _, content = split_front_matter(text)
+            content = self._rebase_links(
+                content, str(Path(rel_path).parent)
+            )
             chunks.extend([content.strip(), "", "---", ""])
         return "\n".join(chunks)
+
+    @staticmethod
+    def _rebase_links(text: str, page_dir: str) -> str:
+        """Make a page's relative links valid from the root, for print.md."""
+        def replace(match: re.Match[str]) -> str:
+            target = match.group(1)
+            if not target or target.startswith(
+                ("http://", "https://", "mailto:", "tel:", "/", "#")
+            ):
+                return match.group(0)
+            path, _, anchor = target.partition("#")
+            if not path or not path.endswith(".md"):
+                return match.group(0)
+            rebased = os.path.normpath(os.path.join(page_dir, path))
+            rebased = rebased.replace(os.sep, "/")
+            if anchor:
+                rebased = f"{rebased}#{anchor}"
+            return f"]({rebased})"
+
+        return re.sub(r"\]\(([^)\s]+)\)", replace, text)
 
     @staticmethod
     def _scaffold(plan: PagePlan, front_matter: str, body: str) -> str:
