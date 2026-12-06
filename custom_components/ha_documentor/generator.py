@@ -1142,6 +1142,53 @@ class DocumentorGenerator:
 
     # ------------------------------------------------------------- index page
 
+    def _devices_by_integration(self, index: dict[str, Any]) -> str:
+        """Group devices by owning integration, then by manufacturer."""
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for device in index["devices"]:
+            integration = (device.get("integration") or {}).get("name")
+            groups.setdefault(integration or "No integration", []).append(device)
+
+        lines = [
+            "# Devices by integration",
+            "",
+            "Each section lists the devices owned by one integration, sorted by",
+            "manufacturer and then name.",
+            "",
+        ]
+        for name in sorted(groups, key=str.lower):
+            members = sorted(
+                groups[name],
+                key=lambda item: (
+                    (item.get("manufacturer") or "").lower(),
+                    item["name"].lower(),
+                ),
+            )
+            lines.extend([f"## {name} ({len(members)})", ""])
+            lines.extend(
+                [
+                    "| Device | Manufacturer | Model | Area | Manual |",
+                    "| --- | --- | --- | --- | --- |",
+                ]
+            )
+            for device in members:
+                manual = "yes" if device["manuals"] else "—"
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        (
+                            _link(device["name"], device["path"]),
+                            _cell(device.get("manufacturer")),
+                            _cell(device.get("model")),
+                            _cell(device.get("area") or "Unassigned"),
+                            manual,
+                        )
+                    )
+                    + " |"
+                )
+            lines.append("")
+        return "\n".join(lines)
+
     def _index_body(self, index: dict[str, Any]) -> str:
         counts = index["counts"]
         missing_summary = sum(1 for d in index["devices"] if not d["summary"])
@@ -1158,6 +1205,7 @@ class DocumentorGenerator:
             "| Path | Contents |",
             "| --- | --- |",
             "| `devices/` | One page per device: knowledge, spec, manuals, entities |",
+            "| `devices-by-integration.md` | Every device grouped by owning integration |",
             "| `areas/` | One page per area: which devices live there |",
             "| `automations.md` | Every automation |",
             "| `unassigned-entities.md` | Enabled entities with no device |",
@@ -1224,19 +1272,32 @@ class DocumentorGenerator:
                 "",
                 "## Devices",
                 "",
-                "| Device | Area | Model | Manual |",
-                "| --- | --- | --- | --- |",
+                "Grouped by integration: "
+                "[Devices by integration](devices-by-integration.md).",
+                "",
+                "| Device | Integration | Manufacturer | Area | Model | Manual |",
+                "| --- | --- | --- | --- | --- | --- |",
             ]
         )
-        for device in index["devices"]:
+        ordered = sorted(
+            index["devices"],
+            key=lambda item: (
+                ((item.get("integration") or {}).get("name") or "").lower(),
+                (item.get("manufacturer") or "").lower(),
+                item["name"].lower(),
+            ),
+        )
+        for device in ordered:
             manual = "yes" if device["manuals"] else "—"
             lines.append(
                 "| "
                 + " | ".join(
                     (
                         _link(device["name"], device["path"]),
-                        _cell(device["area"] or "Unassigned"),
-                        _cell(device["model"]),
+                        _cell((device.get("integration") or {}).get("name")),
+                        _cell(device.get("manufacturer")),
+                        _cell(device.get("area") or "Unassigned"),
+                        _cell(device.get("model")),
                         manual,
                     )
                 )
@@ -1384,6 +1445,14 @@ class DocumentorGenerator:
             )
         except OSError as err:
             result.warnings.append(f"could not write build pointer: {err}")
+
+        try:
+            _atomic_write(
+                self.output_dir / "devices-by-integration.md",
+                self._devices_by_integration(index),
+            )
+        except OSError as err:
+            result.warnings.append(f"could not write devices-by-integration.md: {err}")
 
         try:
             print_md = self._print_document(pages)

@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "ha_documentor"
 NAME: Final = "HA Documentor"
-VERSION: Final = "0.3.3"
+VERSION: Final = "0.4.0"
 
 # Config / options keys
 CONF_OUTPUT_DIR: Final = "output_dir"
