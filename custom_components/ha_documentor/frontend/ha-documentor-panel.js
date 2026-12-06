@@ -115,6 +115,7 @@ class DocumentorPanel extends HTMLElement {
       event.preventDefault();
       this._goHome();
     });
+    this._iframe.addEventListener("load", () => this._attachFrame());
   }
 
   _setStep(text) {
@@ -188,6 +189,52 @@ class DocumentorPanel extends HTMLElement {
       this._session = false;
     }
     return this._session;
+  }
+
+  _attachFrame() {
+    // Same-origin iframe: catch clicks on external links before the frame
+    // navigates away from the documentation. Done here, in the hashed panel,
+    // so a cached copy of the site script cannot defeat it.
+    let doc;
+    try {
+      doc = this._iframe.contentDocument;
+    } catch (err) {
+      return;
+    }
+    if (!doc || doc.__haDocumentorLinks) return;
+    doc.__haDocumentorLinks = true;
+    doc.addEventListener(
+      "click",
+      (event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        const anchor = event.target.closest && event.target.closest("a");
+        if (!anchor || !anchor.href) return;
+        let url;
+        try {
+          url = new URL(anchor.href, doc.baseURI);
+        } catch (err) {
+          return;
+        }
+        if (url.protocol !== "http:" && url.protocol !== "https:") return;
+        const internal =
+          url.origin === window.location.origin &&
+          url.pathname.indexOf("/ha_documentor_site/") === 0;
+        if (!internal) {
+          event.preventDefault();
+          window.open(url.href, "_blank", "noopener");
+        }
+      },
+      true
+    );
   }
 
   async _goHome() {

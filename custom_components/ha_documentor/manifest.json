@@ -1,7 +1,7 @@
 {
   "domain": "ha_documentor",
   "name": "HA Documentor",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "codeowners": ["@MJP-76"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
