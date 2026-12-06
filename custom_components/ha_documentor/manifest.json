@@ -1,0 +1,14 @@
+{
+  "domain": "ha_documentor",
+  "name": "HA Documentor",
+  "version": "0.3.0",
+  "codeowners": ["@MJP-76"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/MJP-76/ha-documentor",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/MJP-76/ha-documentor/issues",
+  "requirements": [],
+  "single_config_entry": true
+}

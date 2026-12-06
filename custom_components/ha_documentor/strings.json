@@ -1,0 +1,69 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HA Documentor",
+        "description": "Documentation is generated from the live registries into a folder in your configuration directory. From the add-on side, that folder is /homeassistant/<folder>.",
+        "data": {
+          "output_dir": "Output folder",
+          "include_network": "Include IP and MAC addresses",
+          "enable_versions": "Keep version history"
+        },
+        "data_description": {
+          "output_dir": "Relative to the configuration directory. Default: house.",
+          "include_network": "Off by default. When off, network identifiers are replaced by a note rather than written.",
+          "enable_versions": "Off by default. When on, structural and content changes create a numbered version with a downloadable archive."
+        }
+      }
+    },
+    "error": {
+      "invalid_folder": "Use a relative folder name that is not reserved by Home Assistant."
+    },
+    "abort": {
+      "already_configured": "HA Documentor is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "HA Documentor options",
+        "data": {
+          "output_dir": "Output folder",
+          "include_network": "Include IP and MAC addresses",
+          "enable_versions": "Keep version history"
+        },
+        "data_description": {
+          "output_dir": "Relative to the configuration directory.",
+          "include_network": "When off, network identifiers are replaced by a note rather than written.",
+          "enable_versions": "Off by default. When on, structural and content changes create a numbered version with a downloadable archive."
+        }
+      }
+    },
+    "error": {
+      "invalid_folder": "Use a relative folder name that is not reserved by Home Assistant."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_generated": {
+        "name": "Last generated"
+      },
+      "devices_documented": {
+        "name": "Devices documented"
+      },
+      "devices_without_description": {
+        "name": "Devices without description"
+      }
+    }
+  },
+  "services": {
+    "generate": {
+      "name": "Generate documentation",
+      "description": "Rebuild the Markdown pages from the current devices, entities, areas and automations."
+    },
+    "diagnose": {
+      "name": "Diagnose documentation site",
+      "description": "Report where the site is built and prove the ticket and cookie path works."
+    }
+  }
+}

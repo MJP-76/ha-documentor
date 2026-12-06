@@ -1,0 +1,289 @@
+const SITE = "/ha_documentor_site";
+const STAMP_URL = `${SITE}/.build`;
+const INDEX_URL = `${SITE}/index.json`;
+
+const STYLE = `
+  :host {
+    display: block;
+    height: 100%;
+    background: var(--primary-background-color);
+    color: var(--primary-text-color);
+    font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
+  }
+  * { box-sizing: border-box; }
+  .wrap { display: flex; flex-direction: column; height: 100%; min-height: 100vh; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 20px; border-bottom: 1px solid var(--divider-color);
+    background: var(--card-background-color);
+  }
+  h1 { font-size: 1.2rem; font-weight: 500; margin: 0; }
+  .meta { margin: 2px 0 0; font-size: 0.78rem; color: var(--secondary-text-color); }
+  .actions { display: flex; align-items: center; gap: 8px; }
+  a, button {
+    font: inherit; cursor: pointer; border-radius: 6px; padding: 7px 12px;
+    text-decoration: none; white-space: nowrap;
+  }
+  a { color: var(--primary-color); border: 1px solid var(--divider-color); }
+  button {
+    border: 1px solid var(--divider-color); background: var(--primary-color);
+    color: var(--text-primary-color);
+  }
+  button:disabled { opacity: 0.6; cursor: default; }
+  .banner {
+    padding: 8px 20px; font-size: 0.82rem;
+    background: var(--warning-color, #ff9800); color: #1a1a1a;
+  }
+  .banner[hidden] { display: none; }
+  iframe { flex: 1; width: 100%; border: none; background: var(--primary-background-color); }
+`;
+
+class DocumentorPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._started = false;
+    this._busy = false;
+    this._stampAt = null;
+    this._themeName = null;
+    this._session = false;
+    this._step = "starting";
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const theme = this._theme();
+    if (theme !== this._themeName) {
+      this._themeName = theme;
+      if (this._iframe && this._stampAt) {
+        this._iframe.src =
+          `${SITE}/?v=${encodeURIComponent(this._stampAt)}&theme=${theme}`;
+      }
+    }
+    if (!this._started && hass) {
+      this._started = true;
+      this._build();
+      this._start();
+    }
+  }
+
+  set narrow(value) {
+    this._narrow = value;
+  }
+
+  set panel(value) {
+    this._panel = value;
+  }
+
+  _theme() {
+    const dark = this._hass && this._hass.themes && this._hass.themes.darkMode;
+    if (typeof dark === "boolean") return dark ? "dark" : "light";
+    return window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  _build() {
+    this.shadowRoot.innerHTML = `
+      <style>${STYLE}</style>
+      <div class="wrap">
+        <header>
+          <div>
+            <h1>HA Documentor</h1>
+            <p class="meta" id="meta">Starting…</p>
+          </div>
+          <div class="actions">
+            <a id="open" href="${SITE}/" target="_blank" rel="noopener">Open in new tab</a>
+            <a id="pdf" href="${SITE}/print/?print=1" target="_blank" rel="noopener">Export PDF</a>
+            <button id="generate">Regenerate</button>
+          </div>
+        </header>
+        <div class="banner" id="banner" hidden></div>
+        <iframe id="site" title="House documentation"></iframe>
+      </div>
+    `;
+
+    this._meta = this.shadowRoot.getElementById("meta");
+    this._banner = this.shadowRoot.getElementById("banner");
+    this._button = this.shadowRoot.getElementById("generate");
+    this._iframe = this.shadowRoot.getElementById("site");
+
+    this._button.addEventListener("click", () => this._generate());
+  }
+
+  _setStep(text) {
+    this._step = text;
+    if (this._meta) this._meta.textContent = text;
+    console.info("[ha-documentor]", text);
+  }
+
+  _showBanner(text) {
+    this._banner.textContent = text;
+    this._banner.hidden = false;
+    console.warn("[ha-documentor]", text);
+  }
+
+  _withTimeout(promise, ms, label) {
+    return Promise.race([
+      promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`timed out: ${label}`)), ms)
+      ),
+    ]);
+  }
+
+  async _fetchJSON(url) {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  /**
+   * Home Assistant authenticates web views by header or signed URL, and an
+   * iframe can send neither. Trade a websocket ticket for an HttpOnly cookie.
+   */
+  async _ensureSession() {
+    if (this._session) return true;
+    try {
+      this._setStep("Requesting access…");
+      const result = await this._withTimeout(
+        this._hass.callWS({ type: "ha_documentor/site_ticket" }),
+        8000,
+        "site_ticket"
+      );
+      this._setStep("Opening documentation…");
+      const response = await this._withTimeout(
+        fetch(result.url, { cache: "no-store", redirect: "follow" }),
+        10000,
+        "ticket exchange"
+      );
+      this._session = response.ok;
+      console.info("[ha-documentor] ticket exchange", response.status);
+    } catch (err) {
+      console.error("[ha-documentor] session failed", err);
+      this._session = false;
+    }
+    return this._session;
+  }
+
+  async _stamp() {
+    try {
+      return await this._fetchJSON(STAMP_URL);
+    } catch (err) {
+      this._session = false;
+      if (!(await this._ensureSession())) return null;
+      try {
+        return await this._fetchJSON(STAMP_URL);
+      } catch (retry) {
+        return null;
+      }
+    }
+  }
+
+  async _start() {
+    try {
+      if (!(await this._ensureSession())) {
+        this._setStep("Access denied");
+        this._showBanner(
+          "Could not open the documentation session. The ticket or cookie step failed."
+        );
+        return;
+      }
+      this._setStep("Reading build information…");
+      await this._refresh();
+    } catch (err) {
+      this._setStep("Failed");
+      this._showBanner(err.message || String(err));
+    }
+  }
+
+  async _refresh() {
+    const stamp = await this._stamp();
+    if (stamp && stamp.built_at) {
+      this._stampAt = stamp.built_at;
+      this._iframe.src =
+        `${SITE}/?v=${encodeURIComponent(stamp.built_at)}&theme=${this._theme()}`;
+      this._banner.hidden = true;
+      await this._setMeta();
+    } else {
+      this._iframe.removeAttribute("src");
+      this._setStep("Site not built yet");
+      this._showBanner(
+        "No built site yet. The Markdown exists, but the MkDocs build has not run. Start the builder with ha-hooks, or wait for the watcher."
+      );
+    }
+  }
+
+  async _setMeta() {
+    try {
+      const index = await this._fetchJSON(`${INDEX_URL}?v=${Date.now()}`);
+      const counts = index.counts || {};
+      const devices = index.devices || [];
+      const missingSummary = devices.filter((item) => !item.summary).length;
+      const missingManual = devices.filter(
+        (item) => !(item.manuals && item.manuals.length)
+      ).length;
+      const when = index.generated_at
+        ? new Date(index.generated_at).toLocaleString()
+        : "never";
+      const version =
+        index.versioning && index.version ? `v${index.version} · ` : "";
+      this._meta.textContent =
+        `${version}${counts.devices ?? 0} devices · ${counts.entities ?? 0} entities · ` +
+        `${missingSummary} without a summary · ${missingManual} without a manual · ` +
+        `generated ${when}`;
+    } catch (err) {
+      this._meta.textContent = this._stampAt
+        ? `Site built ${new Date(this._stampAt).toLocaleString()}`
+        : "Site built";
+    }
+  }
+
+  _waitForBuild(previous) {
+    return new Promise((resolve) => {
+      let tries = 0;
+      const tick = async () => {
+        tries += 1;
+        const stamp = await this._stamp();
+        if (stamp && stamp.built_at && stamp.built_at !== previous) {
+          resolve(stamp);
+          return;
+        }
+        if (tries >= 20) {
+          resolve(null);
+          return;
+        }
+        setTimeout(tick, 1500);
+      };
+      setTimeout(tick, 1000);
+    });
+  }
+
+  async _generate() {
+    if (this._busy) return;
+    this._busy = true;
+    this._button.disabled = true;
+    this._button.textContent = "Generating…";
+    this._banner.hidden = true;
+
+    const previous = this._stampAt;
+    try {
+      await this._hass.callWS({ type: "ha_documentor/generate" });
+      const stamp = await this._waitForBuild(previous);
+      await this._refresh();
+      if (!stamp) {
+        this._showBanner(
+          "Markdown regenerated, but the site did not rebuild within 30 seconds. The builder may be stopped."
+        );
+      }
+    } catch (err) {
+      this._showBanner(err.message || String(err));
+    } finally {
+      this._busy = false;
+      this._button.disabled = false;
+      this._button.textContent = "Regenerate";
+    }
+  }
+}
+
+customElements.define("ha-documentor-panel", DocumentorPanel);

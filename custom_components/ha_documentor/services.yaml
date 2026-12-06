@@ -1,0 +1,12 @@
+generate:
+  name: Generate documentation
+  description: >-
+    Rebuild the Markdown pages from the current devices, entities, areas and
+    automations. Returns a summary of what was written and what was left alone.
+  fields: {}
+
+diagnose:
+  name: Diagnose documentation site
+  description: >-
+    Report where the site is built and prove the ticket and cookie path works.
+  fields: {}

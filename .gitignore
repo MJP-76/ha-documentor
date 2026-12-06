@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Generated at runtime by the integration (content-hashed panel script)
+custom_components/ha_documentor/frontend/ha-documentor-panel-*.js
