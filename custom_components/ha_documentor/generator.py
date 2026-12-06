@@ -104,7 +104,7 @@ markdown_extensions:
 """
 
 _THEME_SYNC_JS = """\
-/* Match the Home Assistant theme, and print the combined page on request. */
+/* Match the HA theme, print on request, and keep external links out of the frame. */
 (function () {
   var params = new URLSearchParams(window.location.search);
   var requested = params.get("theme");
@@ -132,6 +132,44 @@ _THEME_SYNC_JS = """\
         window.print();
       }, 500);
     });
+  }
+
+  function markExternal(anchor) {
+    if (!anchor || !anchor.href) return;
+    var url;
+    try {
+      url = new URL(anchor.href, window.location.href);
+    } catch (err) {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    var internal =
+      url.origin === window.location.origin &&
+      url.pathname.indexOf("/ha_documentor_site/") === 0;
+    if (!internal) {
+      anchor.target = "_blank";
+      anchor.rel = "noopener";
+    }
+  }
+
+  function sweep() {
+    document.querySelectorAll("a[href]").forEach(markExternal);
+  }
+
+  document.addEventListener("DOMContentLoaded", sweep);
+  window.addEventListener("load", sweep);
+  if (window.MutationObserver) {
+    new MutationObserver(function (mutations) {
+      mutations.forEach(function (mutation) {
+        mutation.addedNodes.forEach(function (node) {
+          if (node.nodeType !== 1) return;
+          if (node.tagName === "A") markExternal(node);
+          if (node.querySelectorAll) {
+            node.querySelectorAll("a[href]").forEach(markExternal);
+          }
+        });
+      });
+    }).observe(document.documentElement, { childList: true, subtree: true });
   }
 })();
 """
@@ -2199,11 +2237,14 @@ class DocumentorGenerator:
                 result.warnings.append(f"could not remove {_LEGACY_INDEX}: {err}")
 
         theme_sync = self.output_dir / _THEME_SYNC_FILE
-        if not theme_sync.exists():
-            try:
+        try:
+            if (
+                not theme_sync.exists()
+                or theme_sync.read_text(encoding="utf-8") != _THEME_SYNC_JS
+            ):
                 _atomic_write(theme_sync, _THEME_SYNC_JS)
-            except OSError as err:
-                result.warnings.append(f"could not write {_THEME_SYNC_FILE}: {err}")
+        except OSError as err:
+            result.warnings.append(f"could not write {_THEME_SYNC_FILE}: {err}")
 
         legacy_mkdocs = self.output_dir / _LEGACY_MKDOCS
         if legacy_mkdocs.is_file():

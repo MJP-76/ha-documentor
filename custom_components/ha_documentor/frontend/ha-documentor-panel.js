@@ -93,6 +93,7 @@ class DocumentorPanel extends HTMLElement {
             <p class="meta" id="meta">Starting…</p>
           </div>
           <div class="actions">
+            <a id="home" href="${SITE}/">Documentation</a>
             <a id="open" href="${SITE}/" target="_blank" rel="noopener">Open in new tab</a>
             <a id="pdf" href="${SITE}/print/?print=1" target="_blank" rel="noopener">Export PDF</a>
             <button id="generate">Regenerate</button>
@@ -107,8 +108,13 @@ class DocumentorPanel extends HTMLElement {
     this._banner = this.shadowRoot.getElementById("banner");
     this._button = this.shadowRoot.getElementById("generate");
     this._iframe = this.shadowRoot.getElementById("site");
+    this._home = this.shadowRoot.getElementById("home");
 
     this._button.addEventListener("click", () => this._generate());
+    this._home.addEventListener("click", (event) => {
+      event.preventDefault();
+      this._goHome();
+    });
   }
 
   _setStep(text) {
@@ -182,6 +188,25 @@ class DocumentorPanel extends HTMLElement {
       this._session = false;
     }
     return this._session;
+  }
+
+  async _goHome() {
+    this._banner.hidden = true;
+    if (!(await this._probeSession())) {
+      this._session = false;
+      if (!(await this._ensureSession())) {
+        this._showBanner(
+          "Could not reopen the documentation session. Check the Home Assistant log."
+        );
+        return;
+      }
+    }
+    if (this._stampAt) {
+      this._iframe.src =
+        `${SITE}/?v=${encodeURIComponent(this._stampAt)}&theme=${this._theme()}`;
+    } else {
+      await this._refresh();
+    }
   }
 
   async _stamp() {
