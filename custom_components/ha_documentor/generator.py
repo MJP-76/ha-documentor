@@ -150,11 +150,12 @@ class PagePlan:
     device_id: str | None = None
     area_id: str | None = None
     automation_id: str | None = None
+    integration_domain: str | None = None
 
     @property
     def has_front_matter(self) -> bool:
         """Whether this page carries authored knowledge."""
-        return self.kind in ("device", "area", "automation")
+        return self.kind in ("device", "area", "automation", "integration")
 
 
 @dataclass(slots=True)
@@ -169,6 +170,9 @@ class BuildContext:
     by_device: dict[str, list[Any]] = field(default_factory=dict)
     automations: list[Any] = field(default_factory=list)
     automation_paths: dict[str, str] = field(default_factory=dict)
+    integration_paths: dict[str, str] = field(default_factory=dict)
+    integration_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    device_domains: dict[str, str] = field(default_factory=dict)
     entity_paths: dict[str, str] = field(default_factory=dict)
     entity_devices: dict[str, str] = field(default_factory=dict)
     orphans: list[Any] = field(default_factory=list)
@@ -338,7 +342,7 @@ class DocumentorGenerator:
         self._devices = dr.async_get(hass)
         self._entities = er.async_get(hass)
         self._context = BuildContext()
-        self._integrations: dict[str, tuple[str | None, str | None]] = {}
+        self._integrations: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ entry
 
@@ -364,12 +368,13 @@ class DocumentorGenerator:
             try:
                 integration = await async_get_integration(self.hass, entry.domain)
             except Exception:  # noqa: BLE001 - a broken integration must not stop docs
-                self._integrations[entry.domain] = (None, None)
+                self._integrations[entry.domain] = {}
                 continue
-            self._integrations[entry.domain] = (
-                integration.name,
-                integration.documentation,
-            )
+            self._integrations[entry.domain] = {
+                "name": integration.name,
+                "docs": integration.documentation,
+                "issues": integration.issue_tracker,
+            }
 
     # -------------------------------------------------------------------- plan
 
@@ -459,6 +464,42 @@ class DocumentorGenerator:
             slug = self._unique_slug(slugify(ctx.area_names[area_id]), used_slugs)
             ctx.area_paths[area_id] = f"areas/{slug}.md"
 
+        entry_domains: dict[str, list[Any]] = {}
+        for entry in ctx.entries.values():
+            entry_domains.setdefault(entry.domain, []).append(entry)
+
+        ctx.device_domains = {}
+        for device in documentable:
+            entry = ctx.entries.get(device.config_entry_id)
+            ctx.device_domains[device.id] = entry.domain if entry else "none"
+
+        domains = set(entry_domains)
+        if any(domain == "none" for domain in ctx.device_domains.values()):
+            domains.add("none")
+
+        for domain in sorted(domains):
+            slug = self._unique_slug(slugify(domain), used_slugs)
+            ctx.integration_paths[domain] = f"integrations/{slug}.md"
+
+        for domain in domains:
+            if domain == "none":
+                ctx.integration_meta[domain] = {
+                    "name": "No integration",
+                    "docs": None,
+                    "issues": None,
+                    "entries": 0,
+                }
+                continue
+            info = self._integrations.get(domain, {})
+            domain_entries = entry_domains.get(domain, [])
+            ctx.integration_meta[domain] = {
+                "name": info.get("name")
+                or (domain_entries[0].title if domain_entries else domain),
+                "docs": info.get("docs"),
+                "issues": info.get("issues"),
+                "entries": len(domain_entries),
+            }
+
         plans = [
             PagePlan(
                 rel_path="index.md",
@@ -477,6 +518,25 @@ class DocumentorGenerator:
                     area_id=area_id,
                 )
             )
+        for domain in sorted(
+            domains, key=lambda item: ctx.integration_meta[item]["name"].lower()
+        ):
+            plans.append(
+                PagePlan(
+                    rel_path=ctx.integration_paths[domain],
+                    title=ctx.integration_meta[domain]["name"],
+                    kind="integration",
+                    integration_domain=domain,
+                )
+            )
+        plans.append(
+            PagePlan(
+                rel_path="integrations/index.md",
+                title="Integrations",
+                kind="integrations-index",
+            )
+        )
+
         for device in documentable:
             plans.append(
                 PagePlan(
@@ -570,6 +630,7 @@ class DocumentorGenerator:
         device_records: list[dict[str, Any]] = []
         area_records: list[dict[str, Any]] = []
         automation_records: list[dict[str, Any]] = []
+        integration_records: list[dict[str, Any]] = []
 
         for plan in plans:
             raw, data, error = front_matter.get(
@@ -588,6 +649,11 @@ class DocumentorGenerator:
             elif plan.kind == "automation":
                 body, record = self._automation_body(plan, data, result)
                 automation_records.append(record)
+            elif plan.kind == "integration":
+                body, record = self._integration_body(plan, data, result)
+                integration_records.append(record)
+            elif plan.kind == "integrations-index":
+                body = self._integrations_index_body(integration_records)
             elif plan.kind == "automations":
                 body = self._automations_body(ctx.automations)
             elif plan.kind == "orphans":
@@ -610,6 +676,7 @@ class DocumentorGenerator:
             "include_network": self.include_network,
             "counts": counts,
             "areas": area_records,
+            "integrations": integration_records,
             "devices": device_records,
             "automations": automation_records,
             "unassigned_entities": [
@@ -650,6 +717,12 @@ class DocumentorGenerator:
         return dump_front_matter(self._front_matter_defaults(plan))
 
     def _front_matter_defaults(self, plan: PagePlan) -> dict[str, Any]:
+        if plan.kind == "integration":
+            return {
+                "domain": plan.integration_domain,
+                "summary": "",
+                "docs": [],
+            }
         if plan.kind == "automation":
             return {
                 "automation_id": plan.automation_id,
@@ -693,9 +766,9 @@ class DocumentorGenerator:
         ctx = self._context
         entry = ctx.entries.get(device.config_entry_id)
         entry_domain = entry.domain if entry else None
-        integration_name, integration_docs = self._integrations.get(
-            entry_domain or "", (None, None)
-        )
+        info = self._integrations.get(entry_domain or "", {})
+        integration_name = info.get("name")
+        integration_docs = info.get("docs")
         if entry_domain == "hassio" and entry is not None:
             integration_name = entry.title
         if entry is not None and integration_name is None:
@@ -718,14 +791,17 @@ class DocumentorGenerator:
 
         if integration_name:
             label = str(integration_name)
-            rows.append(
-                (
-                    "Integration",
-                    _link(label, integration_docs)
-                    if integration_docs
-                    else _cell(label),
-                )
+            integration_path = self._context.integration_paths.get(
+                entry_domain or ""
             )
+            if integration_path:
+                rows.append(
+                    ("Integration", _link(label, f"../{integration_path}"))
+                )
+            elif integration_docs:
+                rows.append(("Integration", _link(label, integration_docs)))
+            else:
+                rows.append(("Integration", _cell(label)))
 
         for label, value in (
             ("Manufacturer", device.manufacturer),
@@ -1142,51 +1218,116 @@ class DocumentorGenerator:
 
     # ------------------------------------------------------------- index page
 
-    def _devices_by_integration(self, index: dict[str, Any]) -> str:
-        """Group devices by owning integration, then by manufacturer."""
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for device in index["devices"]:
-            integration = (device.get("integration") or {}).get("name")
-            groups.setdefault(integration or "No integration", []).append(device)
+    def _integration_body(
+        self,
+        plan: PagePlan,
+        data: dict[str, Any],
+        result: GenerationResult,
+    ) -> tuple[str, dict[str, Any]]:
+        ctx = self._context
+        domain = plan.integration_domain
+        meta = ctx.integration_meta.get(domain or "")
+        if meta is None:
+            return "_Integration no longer exists._", {}
 
-        lines = [
-            "# Devices by integration",
-            "",
-            "Each section lists the devices owned by one integration, sorted by",
-            "manufacturer and then name.",
-            "",
+        summary = str(data.get("summary") or "").strip()
+        members = [
+            device
+            for device in ctx.devices
+            if ctx.device_domains.get(device.id) == domain
         ]
-        for name in sorted(groups, key=str.lower):
-            members = sorted(
-                groups[name],
-                key=lambda item: (
-                    (item.get("manufacturer") or "").lower(),
-                    item["name"].lower(),
-                ),
+
+        lines = [summary or "_No summary yet._", ""]
+        lines.extend(["| Field | Value |", "| --- | --- |"])
+        lines.append(f"| **Domain** | {_code(domain)} |")
+        if meta.get("docs"):
+            lines.append(
+                f"| **Documentation** | {_link(meta['name'], meta['docs'])} |"
             )
-            lines.extend([f"## {name} ({len(members)})", ""])
+        if meta.get("issues"):
+            lines.append(
+                f"| **Issues / repository** | "
+                f"{_link('Issue tracker', meta['issues'])} |"
+            )
+        lines.append(f"| **Devices** | {len(members)} |")
+        lines.append(f"| **Config entries** | {meta.get('entries', 0)} |")
+        lines.append("")
+
+        lines.append("### Devices")
+        lines.append("")
+        if members:
             lines.extend(
                 [
-                    "| Device | Manufacturer | Model | Area | Manual |",
-                    "| --- | --- | --- | --- | --- |",
+                    "| Device | Manufacturer | Model | Area |",
+                    "| --- | --- | --- | --- |",
                 ]
             )
-            for device in members:
-                manual = "yes" if device["manuals"] else "—"
+            for device in sorted(
+                members, key=lambda item: self._device_name(item).lower()
+            ):
+                path = ctx.device_paths.get(device.id)
+                label = (
+                    _link(self._device_name(device), f"../{path}")
+                    if path
+                    else _cell(self._device_name(device))
+                )
+                area = ctx.area_names.get(
+                    self._device_area_id(device) or "", "Unassigned"
+                )
                 lines.append(
                     "| "
                     + " | ".join(
                         (
-                            _link(device["name"], device["path"]),
-                            _cell(device.get("manufacturer")),
-                            _cell(device.get("model")),
-                            _cell(device.get("area") or "Unassigned"),
-                            manual,
+                            label,
+                            _cell(device.manufacturer),
+                            _cell(device.model),
+                            _cell(area),
                         )
                     )
                     + " |"
                 )
+        else:
+            lines.append("_No devices are assigned to this integration._")
+        lines.append("")
+
+        docs = self._doc_rows(data.get("docs"))
+        if docs:
+            lines.extend(["### References", ""])
+            lines.extend(docs)
             lines.append("")
+
+        record = {
+            "domain": domain,
+            "name": meta["name"],
+            "path": plan.rel_path,
+            "summary": summary or None,
+            "docs": meta.get("docs"),
+            "issues": meta.get("issues"),
+            "entries": meta.get("entries", 0),
+            "devices": len(members),
+            "device_ids": [device.id for device in members],
+        }
+        return "\n".join(lines), record
+
+    def _integrations_index_body(self, records: list[dict[str, Any]]) -> str:
+        lines = [
+            "Every integration with a configuration entry, and the devices it",
+            "owns.",
+            "",
+            "| Integration | Domain | Devices | Documentation |",
+            "| --- | --- | --- | --- |",
+        ]
+        for record in sorted(records, key=lambda item: item["name"].lower()):
+            label = _link(record["name"], Path(record["path"]).name)
+            docs = (
+                f"[Documentation]({record['docs']})"
+                if record.get("docs")
+                else "—"
+            )
+            lines.append(
+                f"| {label} | {_code(record['domain'])} | "
+                f"{record['devices']} | {docs} |"
+            )
         return "\n".join(lines)
 
     def _index_body(self, index: dict[str, Any]) -> str:
@@ -1205,7 +1346,7 @@ class DocumentorGenerator:
             "| Path | Contents |",
             "| --- | --- |",
             "| `devices/` | One page per device: knowledge, spec, manuals, entities |",
-            "| `devices-by-integration.md` | Every device grouped by owning integration |",
+            "| `integrations/` | One page per integration, with its devices |",
             "| `areas/` | One page per area: which devices live there |",
             "| `automations.md` | Every automation |",
             "| `unassigned-entities.md` | Enabled entities with no device |",
@@ -1273,7 +1414,7 @@ class DocumentorGenerator:
                 "## Devices",
                 "",
                 "Grouped by integration: "
-                "[Devices by integration](devices-by-integration.md).",
+                "[Integrations](integrations/index.md).",
                 "",
                 "| Device | Integration | Manufacturer | Area | Model | Manual |",
                 "| --- | --- | --- | --- | --- | --- |",
@@ -1372,6 +1513,15 @@ class DocumentorGenerator:
             except OSError as err:
                 result.errors.append(f"{plan.rel_path}: {err}")
 
+        legacy_grouped = self.output_dir / "devices-by-integration.md"
+        if legacy_grouped.is_file():
+            try:
+                legacy_grouped.unlink()
+            except OSError as err:
+                result.warnings.append(
+                    f"could not remove devices-by-integration.md: {err}"
+                )
+
         legacy = self.output_dir / _LEGACY_INDEX
         if legacy.is_file():
             try:
@@ -1445,14 +1595,6 @@ class DocumentorGenerator:
             )
         except OSError as err:
             result.warnings.append(f"could not write build pointer: {err}")
-
-        try:
-            _atomic_write(
-                self.output_dir / "devices-by-integration.md",
-                self._devices_by_integration(index),
-            )
-        except OSError as err:
-            result.warnings.append(f"could not write devices-by-integration.md: {err}")
 
         try:
             print_md = self._print_document(pages)
@@ -1529,7 +1671,7 @@ class DocumentorGenerator:
         deleted. Every removal is recoverable from the version archives.
         """
         planned = {plan.rel_path for plan, _, _ in pages}
-        for folder in ("devices", "areas", "automations"):
+        for folder in ("devices", "areas", "automations", "integrations"):
             directory = self.output_dir / folder
             if not directory.is_dir():
                 continue
@@ -1589,6 +1731,8 @@ class DocumentorGenerator:
                 f"automation|{entry.entity_id}|{getattr(entry, 'unique_id', '') or ''}"
                 f"|{self._entity_name(entry)}"
             )
+        for domain, meta in ctx.integration_meta.items():
+            items.append(f"integration|{domain}|{meta.get('entries', 0)}")
         return hashlib.sha256("\n".join(sorted(items)).encode("utf-8")).hexdigest()[:16]
 
     def _versions_dir(self) -> Path:
@@ -1751,7 +1895,7 @@ class DocumentorGenerator:
         order.extend(
             plan.rel_path
             for plan, _, _ in pages
-            if plan.kind == "automation"
+            if plan.kind in ("integration", "automation")
         )
         order.extend(
             plan.rel_path

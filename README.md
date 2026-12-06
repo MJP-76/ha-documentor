@@ -113,6 +113,18 @@ related:
 ---
 ```
 
+Integration pages:
+
+```yaml
+---
+domain: mqtt
+summary: Zigbee and MQTT devices.
+docs:
+  - title: Broker notes
+    url: https://example.com
+---
+```
+
 Automation pages:
 
 ```yaml
@@ -125,6 +137,10 @@ docs: []
 related: []
 ---
 ```
+
+Integration pages list the integration's domain, its documentation and issue
+tracker (read from the integration manifest), its device count, and its devices.
+The summary and extra reference links are yours.
 
 Rules:
 
