@@ -273,6 +273,8 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get)
     websocket_api.async_register_command(hass, ws_generate)
     websocket_api.async_register_command(hass, ws_site_ticket)
+    websocket_api.async_register_command(hass, ws_page)
+    websocket_api.async_register_command(hass, ws_save_page)
     data[DATA_WEBSOCKET_REGISTERED] = True
 
 
@@ -349,3 +351,67 @@ async def ws_generate(
         return
 
     connection.send_result(msg["id"], {"state": state})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_documentor/page",
+        vol.Required("path"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_page(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the authored knowledge for one page."""
+    runtime = _runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "HA Documentor is not loaded")
+        return
+
+    try:
+        data = await hass.async_add_executor_job(read_page, runtime, msg["path"])
+    except (OSError, ValueError) as err:
+        connection.send_error(msg["id"], "not_editable", str(err))
+        return
+
+    connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_documentor/save_page",
+        vol.Required("path"): str,
+        vol.Required("fields"): dict,
+        vol.Optional("notes", default=""): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_save_page(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Save authored knowledge and regenerate the documentation."""
+    runtime = _runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "HA Documentor is not loaded")
+        return
+
+    payload = dict(msg["fields"])
+    payload["notes"] = msg.get("notes", "")
+    try:
+        await hass.async_add_executor_job(
+            write_page, runtime, msg["path"], payload
+        )
+        state = await runtime.async_generate()
+    except (OSError, ValueError) as err:
+        _LOGGER.exception("HA Documentor could not save %s", msg.get("path"))
+        connection.send_error(msg["id"], "save_failed", str(err))
+        return
+
+    connection.send_result(msg["id"], {"saved": True, "state": state})

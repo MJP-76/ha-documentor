@@ -156,6 +156,14 @@ Rules:
   automation does is authored in `summary` and `controls`.
 - A page whose markers or YAML are broken is reported and left untouched.
 
+## Editing knowledge in the panel
+
+Device, area, integration, automation, script and helper pages carry an **Edit**
+button. It opens a form for summary, spec, manuals, references, related devices,
+controls and notes, and saves into that page's front matter. The generated
+tables and notes outside the form are untouched; the page cannot be detached
+from its registry entry. Admin only.
+
 ## Browsing
 
 | View | Shows |

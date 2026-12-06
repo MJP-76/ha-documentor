@@ -35,6 +35,28 @@ const STYLE = `
     background: var(--warning-color, #ff9800); color: #1a1a1a;
   }
   .banner[hidden] { display: none; }
+  .overlay {
+    position: fixed; inset: 0; z-index: 20; display: flex;
+    align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.55);
+  }
+  .dialog {
+    width: min(760px, 94vw); max-height: 88vh; overflow: auto;
+    background: var(--card-background-color); color: var(--primary-text-color);
+    border-radius: 10px; padding: 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+  }
+  .dialog h2 { margin: 0 0 2px; font-size: 1.1rem; }
+  .dialog-path { margin: 0 0 10px; font-size: 0.75rem; color: var(--secondary-text-color); }
+  .dialog label { display: block; margin: 10px 0 4px; font-size: 0.78rem; color: var(--secondary-text-color); }
+  .dialog code { font-size: 0.75rem; }
+  .dialog textarea, .dialog input {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 0.85rem;
+    padding: 7px 8px; border-radius: 5px; border: 1px solid var(--divider-color);
+    background: var(--primary-background-color); color: var(--primary-text-color);
+  }
+  .dialog textarea { min-height: 56px; resize: vertical; }
+  .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+  .dialog-actions #ed-cancel { background: none; color: var(--primary-color); }
+  .dialog .err { color: var(--error-color); font-size: 0.8rem; min-height: 1em; margin: 8px 0 0; }
   iframe { flex: 1; width: 100%; border: none; background: var(--primary-background-color); }
 `;
 
@@ -96,6 +118,7 @@ class DocumentorPanel extends HTMLElement {
             <a id="home" href="${SITE}/">Documentation</a>
             <a id="open" href="${SITE}/" target="_blank" rel="noopener">Open in new tab</a>
             <a id="pdf" href="${SITE}/print/?print=1" target="_blank" rel="noopener">Export PDF</a>
+            <button id="edit">Edit</button>
             <button id="generate">Regenerate</button>
           </div>
         </header>
@@ -109,8 +132,13 @@ class DocumentorPanel extends HTMLElement {
     this._button = this.shadowRoot.getElementById("generate");
     this._iframe = this.shadowRoot.getElementById("site");
     this._home = this.shadowRoot.getElementById("home");
+    this._edit = this.shadowRoot.getElementById("edit");
 
     this._button.addEventListener("click", () => this._generate());
+    this._edit.addEventListener("click", () => this._editPage());
+    if (this._hass && this._hass.user && this._hass.user.is_admin === false) {
+      this._edit.style.display = "none";
+    }
     this._home.addEventListener("click", (event) => {
       event.preventDefault();
       this._goHome();
@@ -253,6 +281,183 @@ class DocumentorPanel extends HTMLElement {
         `${SITE}/?v=${encodeURIComponent(this._stampAt)}&theme=${this._theme()}`;
     } else {
       await this._refresh();
+    }
+  }
+
+  _currentPage() {
+    try {
+      const prefix = "/ha_documentor_site/";
+      const path = this._iframe.contentWindow.location.pathname;
+      if (!path.startsWith(prefix)) return null;
+      let rel = path.slice(prefix.length).replace(/\/$/, "");
+      if (!rel) return null;
+      const roots = [
+        "devices/",
+        "areas/",
+        "integrations/",
+        "automations/",
+        "scripts/",
+        "helpers/",
+      ];
+      if (!roots.some((root) => rel.startsWith(root))) return null;
+      if (rel.endsWith("/index")) return null;
+      if (!rel.endsWith(".md")) rel += ".md";
+      return rel;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  async _editPage() {
+    const path = this._currentPage();
+    if (!path) {
+      this._showBanner(
+        "This page cannot be edited. Open a device, area, integration, automation, script or helper page."
+      );
+      return;
+    }
+    try {
+      const page = await this._hass.callWS({ type: "ha_documentor/page", path });
+      this._openEditor(page);
+    } catch (err) {
+      this._showBanner(err.message || String(err));
+    }
+  }
+
+  _openEditor(page) {
+    const kind = page.path.split("/")[0];
+    const showDocs = ["devices", "integrations", "helpers", "automations", "scripts"].includes(kind);
+    const showRelated = ["devices", "automations", "scripts"].includes(kind);
+    const showControls = ["automations", "scripts"].includes(kind);
+    const isDevice = kind === "devices";
+    const fields = page.fields || {};
+
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    overlay.innerHTML = `
+      <div class="dialog" role="dialog" aria-modal="true">
+        <h2>Edit knowledge</h2>
+        <p class="dialog-path"></p>
+        <label class="row summary">Summary<textarea id="ed-summary"></textarea></label>
+        <label class="row kind">Kind<input id="ed-kind" /></label>
+        <label class="row specs">Specs — one per line, <code>Key: Value</code><textarea id="ed-specs"></textarea></label>
+        <label class="row manuals">Manuals — one per line, <code>Title | /media/...</code><textarea id="ed-manuals"></textarea></label>
+        <label class="row docs">References — one per line, <code>Title | https://...</code><textarea id="ed-docs"></textarea></label>
+        <label class="row related">Related devices — one per line, <code>device_id | note</code><textarea id="ed-related"></textarea></label>
+        <label class="row controls">Controls — one entity_id per line<textarea id="ed-controls"></textarea></label>
+        <label class="row notes">Notes<textarea id="ed-notes"></textarea></label>
+        <p class="err" id="ed-error"></p>
+        <div class="dialog-actions">
+          <button id="ed-cancel">Cancel</button>
+          <button id="ed-save">Save</button>
+        </div>
+      </div>`;
+
+    const q = (name) => overlay.querySelector(`#ed-${name}`);
+    const show = (name, condition) => {
+      const row = overlay.querySelector(`.row.${name}`);
+      if (row) row.style.display = condition ? "" : "none";
+    };
+    show("kind", isDevice);
+    show("specs", isDevice);
+    show("manuals", isDevice);
+    show("docs", showDocs);
+    show("related", showRelated);
+    show("controls", showControls);
+
+    q("summary").value = fields.summary || "";
+    q("kind").value = fields.kind || "";
+    q("specs").value = Object.entries(fields.specs || {})
+      .map(([key, value]) => `${key}: ${value}`)
+      .join("\n");
+    q("manuals").value = (fields.manuals || [])
+      .map((item) => `${item.title || ""} | ${item.file || ""}`)
+      .join("\n");
+    q("docs").value = (fields.docs || [])
+      .map((item) => `${item.title || ""} | ${item.url || ""}`)
+      .join("\n");
+    q("related").value = (fields.related || [])
+      .map((item) => `${item.device_id || ""} | ${item.note || ""}`)
+      .join("\n");
+    q("controls").value = (fields.controls || []).join("\n");
+    q("notes").value = page.notes || "";
+    overlay.querySelector(".dialog-path").textContent = page.path;
+
+    overlay.querySelector("#ed-cancel").addEventListener("click", () => overlay.remove());
+    overlay.querySelector("#ed-save").addEventListener("click", () => {
+      this._saveEditor(page, overlay);
+    });
+
+    this.shadowRoot.querySelector(".wrap").appendChild(overlay);
+    q("summary").focus();
+  }
+
+  async _saveEditor(page, overlay) {
+    const q = (name) => overlay.querySelector(`#ed-${name}`);
+    const pairs = (name, separator) =>
+      q(name)
+        .value.split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const index = line.indexOf(separator);
+          if (index < 0) return [line.trim(), ""];
+          return [line.slice(0, index).trim(), line.slice(index + 1).trim()];
+        });
+
+    const kind = page.path.split("/")[0];
+    const fields = { summary: q("summary").value };
+
+    if (kind === "devices") {
+      fields.kind = q("kind").value;
+      fields.specs = Object.fromEntries(
+        pairs("specs", ":").filter(([key]) => key)
+      );
+      fields.manuals = pairs("manuals", "|")
+        .filter(([title, file]) => title || file)
+        .map(([title, file]) => ({ title, file }));
+    }
+    if (["devices", "integrations", "helpers", "automations", "scripts"].includes(kind)) {
+      fields.docs = pairs("docs", "|")
+        .filter(([title, url]) => url)
+        .map(([title, url]) => ({ title: title || url, url }));
+    }
+    if (["devices", "automations", "scripts"].includes(kind)) {
+      fields.related = pairs("related", "|")
+        .filter(([deviceId]) => deviceId)
+        .map(([deviceId, note]) => ({ device_id: deviceId, note }));
+    }
+    if (["automations", "scripts"].includes(kind)) {
+      fields.controls = q("controls")
+        .value.split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+
+    const previous = this._stampAt;
+    const button = overlay.querySelector("#ed-save");
+    button.disabled = true;
+    button.textContent = "Saving…";
+
+    try {
+      await this._hass.callWS({
+        type: "ha_documentor/save_page",
+        path: page.path,
+        fields,
+        notes: q("notes").value,
+      });
+      overlay.remove();
+      this._showBanner("Saved. Rebuilding the site…");
+      const stamp = await this._waitForBuild(previous);
+      await this._refresh();
+      if (!stamp) {
+        this._showBanner("Saved, but the site did not rebuild within 30 seconds.");
+      }
+    } catch (err) {
+      button.disabled = false;
+      button.textContent = "Save";
+      const error = overlay.querySelector("#ed-error");
+      if (error) error.textContent = err.message || String(err);
     }
   }
 
